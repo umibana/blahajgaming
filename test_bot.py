@@ -97,6 +97,18 @@ def validacion():
         falla(bot.Rechazo, dice, v, *marcas)
 
 
+def ultimo_arcade():
+    con = bot.abrir(":memory:")
+    pedido = {"marcas": [m("2026-12-22", 15, "ddr")]}
+    falla(bot.Rechazo, "¿En qué arcade", bot.validar_marcas, pedido, REF, bot.ultimos_arcades(con, 1))
+    for lugar in (A, B):
+        bot.marcar(con, 1, "Nico", [("ddr", H(MAR, 20), lugar)])
+        assert bot.validar_marcas(pedido, REF, bot.ultimos_arcades(con, 1))[0][2] == lugar
+    pedido["marcas"][0]["arcade"] = A  # lo que se pide manda sobre la costumbre
+    assert bot.validar_marcas(pedido, REF, bot.ultimos_arcades(con, 1))[0][2] == A
+    assert not bot.ultimos_arcades(con, 2)
+
+
 def inter(cliente, uid, nombre):
     return NS(client=cliente, user=NS(id=uid, display_name=nombre), response=AsyncMock(), message=NS(content="x"))
 
@@ -247,6 +259,7 @@ config()
 entorno()
 datos()
 validacion()
+ultimo_arcade()
 asyncio.run(flujo())
 dibujo(sys.argv[1] if len(sys.argv) > 1 else None)
 print("ok")

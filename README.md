@@ -31,7 +31,7 @@ Se editan en `arcades.json`; después hay que reiniciar el bot. Si hay un error,
 
 - Días: `L M X J V S D`. **X es miércoles.** Un día que no aparece está cerrado.
 - Horas en punto, con cierre hasta `12am`.
-- Juegos: `maimai`, `ddr`, `piu`, `beatmania`, `sdvx`, `chunithm`.
+- Juegos: `maimai`, `ddr`, `piu`, `beatmania`, `sdvx`, `chunithm`, `ongeki`.
 
 ## Admin
 
