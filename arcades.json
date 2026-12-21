@@ -1,0 +1,11 @@
+[
+  {
+    "arcade": "Happy Time",
+    "ubicacion": "Huérfanos 1117",
+    "juegos": ["maimai"],
+    "horario": {
+      "L": "10am-8pm",
+      "M": "10am-8pm"
+    }
+  }
+]

@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bot de juntas arcade</title>
+<meta name="claude:search" content="Maqueta interactiva y estado de un bot de Discord para coordinar idas al arcade hora por hora, en varios arcades: maimai, DDR, PIU, beatmania, SDVX y CHUNITHM. Se marcan horas en un calendario semanal, se ve quién coincide y se prueba un asistente simulado en lenguaje natural. Incluye arquitectura y pasos para encenderlo. Fondo rosa con flechas de baile y ventanas estilo Discord.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=M+PLUS+Rounded+1c:wght@400;700;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1b0a16);--ink:light-dark(#200c1a,#ffeef6);--soft:light-dark(#6a4a5e,#d3aec3);--line:light-dark(#ecd3e0,#4a2a3e);--pink:light-dark(#ff5c9e,#a81a58);--pinkink:light-dark(#200c1a,#fff);--cyan:light-dark(#5fe0f2,#0b5a69);--yel:#ffe54a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "M PLUS Rounded 1c",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Dela Gothic One","Arial Black",sans-serif;font-weight:400;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.6vw,38px)}h3{font-size:19px;line-height:1.3;margin:0 0 4px}
+p{margin:0;max-width:66ch}
+section,header{padding:clamp(28px,4vw,60px) max(16px,calc((100vw - 1200px)/2),4vw)}
+header{background:var(--pink);color:var(--pinkink);position:relative;overflow:hidden;padding-bottom:150px}
+header>div{position:relative;max-width:700px}header p{margin-top:14px;font-size:17px}
+#arrows{position:absolute;right:-20px;top:14px;width:460px;max-width:46%;opacity:.95}
+@media(max-width:820px){#arrows{opacity:.22;max-width:80%}}
+#demo{margin-top:-122px;padding-top:0;position:relative}
+.cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:18px}
+@media(max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+button,select{font:inherit;min-height:44px;border-radius:8px;border:0;padding:6px 14px;cursor:pointer}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+.win{color-scheme:dark;background:#313338;color:#e6e7ea;border-radius:14px;overflow:hidden;box-shadow:0 14px 34px #0005;display:flex;flex-direction:column;font-size:15.5px}
+.win>b{padding:13px 16px;border-bottom:1px solid #232428;display:block}.win>b span{color:#a6aab2;font-weight:400}
+.body{padding:16px;flex:1}
+.win button{background:#4e5058;color:#fff;font-weight:700}.win button:hover{background:#646772}
+.win button.go{background:#4e5be6}.win button.ok{background:#1f7a45}.win button:disabled{opacity:.5;cursor:default}
+.win select{background:#1e1f22;color:#e6e7ea;width:100%;font-size:16px}
+.who{display:flex;gap:9px;align-items:center;font-weight:700;margin-bottom:6px}
+.who i{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:14px;color:#200c1a;flex:none}
+.who small{font-size:13px;background:#4e5be6;color:#fff;border-radius:4px;padding:0 5px}
+.card{background:#2b2d31;border-radius:10px;padding:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.day{font-weight:800;margin:14px 0 4px;color:#fff}.day:first-child{margin-top:0}
+.plan{display:flex;gap:10px;align-items:center;padding:7px 0}.plan>div{flex:1}.plan em{font-style:normal;color:#b9bdc6;display:block;font-size:14px}
+.tag{display:inline-block;border-radius:5px;padding:0 7px;font-weight:800;color:#200c1a;font-size:14px}
+
+.seg{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap;align-items:center;font-size:14px;color:#b9bdc6}
+.seg button[aria-pressed=true]{background:#fff;color:#200c1a}
+.week{display:grid;grid-template-columns:26px repeat(7,minmax(0,1fr));gap:3px;font-size:13px;text-align:center}
+.week .c{position:relative;height:300px;background:repeating-linear-gradient(#36383e 0 1px,#25272b 1px calc(100%/12));border-radius:5px}
+.week .h{position:relative}.week .h span{position:absolute;right:2px;color:#b9bdc6}
+.bl{position:absolute;border-radius:4px;color:#200c1a;font-weight:800;font-size:13px;line-height:1.15;overflow:hidden;padding-top:3px;border:1px solid #25272b}
+#log{display:grid;gap:16px;align-content:start;height:340px;overflow-y:auto;padding-right:4px}
+#log p{white-space:pre-line;margin-bottom:4px}
+.pre{border-top:1px solid #232428;padding:14px 16px;display:grid;gap:7px}.pre span{color:#b9bdc6;font-size:14px}
+.pre button{text-align:left;font-weight:400;background:#383a40}
+.note{font-size:14px;color:var(--soft);margin-top:14px;max-width:none}
+dialog{color-scheme:dark;background:#313338;color:#e6e7ea;border:0;border-radius:14px;width:min(420px,calc(100vw - 32px));padding:20px}dialog::backdrop{background:#000a}
+dialog h3{font-size:21px}dialog label{display:block;font-weight:700;margin-top:12px}dialog select{display:block;width:100%;background:#1e1f22;color:#e6e7ea;font-size:16px;margin-top:4px}
+dialog button{background:#4e5058;color:#fff;font-weight:700}dialog button.go{background:#4e5be6}#err{color:#ffb0b0;min-height:24px;margin-top:10px}
+#how{background:var(--cyan)}
+ol.flow{list-style:none;padding:0;margin:26px 0 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+ol.flow li{background:var(--bg);border-radius:12px;padding:16px;position:relative}
+code{font:14px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere;display:block;margin-top:8px}
+@media(max-width:820px){ol.flow{grid-template-columns:minmax(0,1fr)}}
+.arch{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.7fr) auto minmax(0,1fr);gap:14px;align-items:center;margin-top:24px}.arch>span{font-size:30px;font-weight:800;text-align:center}.arch>div{border-radius:12px;padding:18px}.ext{background:var(--cyan)}.vps{background:var(--pink);color:var(--pinkink)}.vps>div{background:var(--bg);color:var(--ink);border-radius:8px;padding:10px 14px;margin-top:8px}.vps b{display:block}
+@media(max-width:820px){.arch{grid-template-columns:minmax(0,1fr)}.arch>span{rotate:90deg}}
+#how>p{margin-top:12px}.wide{margin-top:20px!important;font-weight:700}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 48px;margin-top:22px}@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.list>div{padding:14px 0;border-top:2px solid var(--line)}.list p{color:var(--soft)}
+#dec{background:var(--yel);color:#200c1a}#dec .list>div{border-color:#200c1a}#dec .list p{color:#3b2532}
+.week{--h:27px}.week .c{height:auto;background:none;display:grid;grid-auto-rows:var(--h);gap:3px}.slot{background:#3a2432;border-radius:4px;display:flex;overflow:hidden}.slot.past{background:#292127}.slot.top{outline:2px solid #fff}
+.slot i{flex:1;font-style:normal;font-weight:800;color:#200c1a;font-size:13px;line-height:var(--h);white-space:nowrap;overflow:hidden}.hrs{display:grid;grid-auto-rows:var(--h);gap:3px;color:#b9bdc6}
+.top3{background:#ff5c9e;color:#200c1a;border-radius:6px;padding:8px 12px;font-weight:800;margin-bottom:12px}.keys{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+#txt{color:#cfd2d8;font-size:14.5px}#txt b{color:#fff;display:block;margin-top:8px}
+#hs{display:grid;gap:6px;margin-top:14px;max-height:270px;overflow-y:auto}#hs button{text-align:left;display:flex;justify-content:space-between;gap:8px;font-weight:400}#hs button[aria-pressed=true]{background:#1f7a45;font-weight:700}
+</style></head><body>
+<header><svg id="arrows" viewBox="0 0 460 230" aria-hidden="true"></svg>
+<div><h1>El calendario del arcade, dentro de Discord</h1>
+<p>Cada marca es una persona, un juego, un arcade y una hora. Pon tus horas, mira con quién coincides o pregúntaselo al bot. Pruébalo aquí abajo.</p></div></header>
+
+<section id="demo"><div class="cols">
+<div class="win"><b># calendario-arcade <span>· mensaje fijado</span></b><div class="body">
+<div class="who"><i style="background:#ffe54a">R</i>Ritmo <small>BOT</small></div>
+<div class="card"><div id="board" aria-live="polite"></div></div>
+<div class="row"><button class="go" id="new">Marcar horas</button><button id="mine">Mis horas</button></div>
+</div></div>
+<div class="win"><b># arcade <span>· chat con el asistente</span></b><div class="body"><div id="log" aria-live="polite" tabindex="0"></div></div>
+<div class="pre"><span>Toca una frase para enviarla:</span><div id="pre" style="display:grid;gap:7px"></div></div></div>
+</div><p class="note">Maqueta con personas, horarios y un segundo arcade («Arcade Dos») de ejemplo, fija en el lunes 21 de diciembre de 2026. Las respuestas del asistente están simuladas: aquí no se llama a OpenRouter. «Ritmo» es un nombre provisional.</p></section>
+
+<section id="how"><h2>La IA interpreta; el bot decide</h2>
+<p>Los botones y el lenguaje natural terminan en la misma función de guardado. Por eso el bot sirve completo sin IA, y el asistente se agrega después sin rehacer nada.</p>
+<ol class="flow"><li><h3>Escribes</h3>«@Ritmo mañana de 1 a 2 DDR y de 2 a 3 maimai»</li>
+<li><h3>OpenRouter traduce</h3>Una entrada por hora.<code>{fecha: "2026-12-22", hora: 13, juego: "ddr", arcade: "Happy Time"}</code><code>{fecha: "2026-12-22", hora: 14, juego: "maimai", arcade: "Happy Time"}</code></li>
+<li><h3>El bot revisa</h3>¿Ya pasó? ¿Ese arcade está abierto? ¿Tiene ese juego? Tu identidad la da Discord, no la IA.</li>
+<li><h3>Confirmas</h3>Se guarda, el calendario se actualiza y te dice con quién coincides.</li></ol>
+<p class="wide">Preguntar funciona igual, sin el paso de confirmar: «¿qué días va Nico a DDR?»</p><code>{accion: "consultar", persona: "Nico", juego: "DDR"}</code>
+<p class="wide">Si OpenRouter falla o se queda sin saldo, los botones siguen funcionando.</p></section>
+
+<section><h2>Arquitectura: un script y un archivo</h2>
+<p style="margin-top:12px">Para 20 personas basta un solo proceso en la VPS. Sin Docker, sin servidor web y sin base de datos aparte.</p>
+<div class="arch"><div class="ext"><h3>Discord</h3>Botones, formularios y menciones</div><span>⇄</span>
+<div class="vps"><h3>Tu VPS</h3><div><b>bot.py</b>Python con discord.py. Recibe, revisa, guarda y actualiza el calendario.</div><div><b>ritmo.db</b>Una tabla de marcas y otra de ajustes.</div><div><b>arcades.json</b>Lugares, juegos y horarios.</div></div>
+<span>⇄</span><div class="ext"><h3>OpenRouter</h3>Solo cuando alguien le escribe al bot</div></div>
+<div class="two"><div><h3>Una marca es una fila</h3><code>marcas: usuario_id, nombre, juego, hora, arcade</code><p>Sumarse es crear tu propia fila. Cada quien borra solo las suyas; el admin puede editar las de todos.</p></div>
+<div><h3>En disco, no en memoria</h3><p>SQLite en memoria borra todas las marcas cada vez que el bot se reinicia. En archivo cuesta lo mismo, y el respaldo es copiar ese archivo.</p></div>
+<div><h3>Python antes que Node</h3><p>Los dos sirven. Python ya trae SQLite incluido, así que solo se instalan discord.py y Pillow, que dibuja el calendario.</p></div>
+<div><h3>Las consultas no ejecutan SQL de la IA</h3><p>La IA solo elige filtros: persona, juego y fechas. El bot hace una consulta fija y responde con lo que hay guardado, así no puede inventar asistentes ni alterar datos.</p></div></div></section>
+
+<section style="padding-top:0"><h2>Los arcades viven en un JSON</h2><div class="two"><div><pre style="margin:0;background:#313338;color:#e6e7ea;padding:18px;border-radius:12px;font:14px/1.55 ui-monospace,Menlo,monospace">{
+  "arcade": "Happy Time",
+  "ubicacion": "Huérfanos 1117",
+  "juegos": ["maimai"],
+  "horario": {
+    "L": "10am-8pm",
+    "M": "10am-8pm"
+  }
+}</pre></div><div><h3>Agrupado por arcade</h3><p>Así la dirección y el horario se escriben una vez, aunque haya varios juegos.</p><h3 style="margin-top:16px">Días: L M X J V S D</h3><p>X es miércoles. Un día que no aparece está cerrado y el bot no deja marcarlo.</p><h3 style="margin-top:16px">Si hay un error, el bot avisa</h3><p>No parte y dice qué arcade y qué dato corregir.</p></div></div></section>
+<section style="padding-top:0"><h2>Falta conectarlo a tu servidor</h2><div class="two"><div><h3>Ya escrito</h3><div class="list" id="me"></div></div><div><h3>De tu parte</h3><div class="list" id="you"></div></div></div></section>
+
+<section id="dec"><h2>Supuestos por confirmar</h2><p style="margin-top:12px">Dime si alguno no calza con el grupo.</p><div class="two list" id="decs"></div></section>
+
+<section><h2>¿Y los eventos que ya trae Discord?</h2><div class="two">
+<div><h3>Eventos nativos</h3><p>Existen hoy y no requieren código: título, horario y botón «Me interesa». Pero no muestran la semana de un vistazo, crear uno toma más pasos y no entienden frases.</p></div>
+<div><h3>Bot propio, mi recomendación</h3><p>Un calendario fijado por hora y juego, con asistente. A cambio hay que mantener un proceso pequeño en la VPS. Vale la pena si el grupo coordina seguido.</p></div></div>
+<p class="note">Fuera de la primera versión: horas recurrentes, recordatorios, sincronización con Google Calendar y página web. Se agregan si el grupo los pide.</p></section>
+
+<dialog id="dlg" aria-labelledby="dt"><h3 id="dt">Marcar horas</h3><p style="font-size:14px;color:#b9bdc6">Se guarda al tocar cada hora.</p>
+<label>Día<select id="fd"></select></label><label>Arcade<select id="fa"></select></label><p id="au" style="font-size:14px;color:#b9bdc6;margin-top:4px"></p><label>Juego<select id="fg"></select></label><div id="hs"></div><div class="row"><button class="go" id="x">Listo</button></div></dialog>
+<dialog id="dm" aria-labelledby="dmt"><h3 id="dmt">Mis horas</h3><div id="ml"></div><div class="row"><button class="go" id="xm">Listo</button></div></dialog>
+
+<script>{
+const $=i=>document.getElementById(i),D=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'],dn=d=>`${D[d]} ${21+d}/12`,A=10,Z=23,NOW=17;
+const AR={'Happy Time':{u:'Huérfanos 1117',g:['maimai','ddr','chunithm'],o:10,c:20},'Arcade Dos':{u:'dirección de ejemplo',g:['ddr','piu','beatmania','sdvx'],o:11,c:23}};
+const G={maimai:['maimai','MAI','#ff8dbb'],ddr:['DDR','DDR','#5fe0f2'],piu:['PIU','PIU','#ff7a5c'],beatmania:['beatmania','IIDX','#d5dbe6'],sdvx:['SDVX','SDVX','#b99bff'],chunithm:['CHUNITHM','CHU','#ffe54a']};
+const col={'Tú':'#ff8dbb',Ritmo:'#ffe54a',Nico:'#5fe0f2',Cami:'#ffb36b',Vale:'#c9b6ff'};
+const X='Happy Time',Y='Arcade Dos',seed=[['Nico','ddr',1,18,X],['Nico','ddr',1,19,X],['Vale','ddr',1,18,X],['Vale','ddr',1,19,X],['Cami','sdvx',1,20,Y],['Seba','maimai',2,18,X],['Seba','maimai',2,19,X],['Cami','beatmania',3,20,Y],['Cami','chunithm',5,15,X],['Cami','chunithm',5,16,X],['Nico','maimai',5,16,X],['Nico','maimai',5,17,X],['Vale','maimai',5,17,X],['Cami','maimai',5,17,X],['Seba','piu',5,17,Y],['Vale','sdvx',6,14,Y]];
+let st={k:3,m:seed.map(([p,g,d,h,a])=>({p,g,d,h,a})),log:[{w:'Cami',t:'¿Alguien se anima el sábado?'},{w:'Vale',t:'@Ritmo ¿quién va el miércoles?'},{w:'Ritmo',t:'Miércoles 23/12\n18:00 a 20:00 maimai en Happy Time: Seba'}]};
+const same=(m,x)=>m.p==='Tú'&&m.g===x.g&&m.d===x.d&&m.h===x.h&&m.a===x.a,has=x=>st.m.some(m=>same(m,x));
+const flip=x=>{if(has(x))st.m=st.m.filter(m=>!same(m,x));else{st.m=st.m.filter(m=>!(m.p==='Tú'&&m.d===x.d&&m.h===x.h&&m.a!==x.a));st.m.push({p:'Tú',...x})}};
+const line=r=>`${r.a}:00 a ${r.b}:00 ${G[r.g][0]} en ${r.l}: ${r.w}`;
+const runs=ms=>D.map((_,d)=>{const o=[];for(const l in AR)for(const g in G)for(let h=A;h<Z;h++){const w=ms.filter(m=>m.d===d&&m.g===g&&m.h===h&&m.a===l).map(m=>m.p).join(', ');if(!w)continue;const z=o.at(-1);z&&z.g===g&&z.l===l&&z.b===h&&z.w===w?z.b++:o.push({g,l,a:h,b:h+1,w})}return[d,o.sort((x,y)=>x.a-y.a)]}).filter(x=>x[1].length);
+const say=(ms,no)=>runs(ms).map(([d,o])=>dn(d)+'\n'+o.map(line).join('\n')).join('\n')||no;
+function board(){
+ const n={};st.m.forEach(m=>(n[m.a+'|'+(m.d*100+m.h)]??=new Set).add(m.p));const best=Object.keys(n).sort((a,b)=>n[b].size-n[a].size)[0],ok=best&&n[best].size>1,[ba,bk]=(best||'|0').split('|');
+ $('board').innerHTML=(ok?`<div class="top3">Mejor hora: ${dn(Math.floor(bk/100)).toLowerCase()}, ${bk%100}:00 en ${ba} · ${n[best].size} personas</div>`:'')+
+ '<div class="week"><div></div>'+D.map((x,d)=>`<b>${d?['L','M','X','J','V','S','D'][d]:'Hoy'}<br>${21+d}</b>`).join('')+'<div class="hrs">'+Array.from({length:Z-A},(_,i)=>`<span>${A+i}</span>`).join('')+'</div>'+
+ D.map((_,d)=>'<div class="c">'+Array.from({length:Z-A},(_,i)=>{const h=A+i,q=Object.keys(G).map(g=>[g,st.m.filter(m=>m.d===d&&m.h===h&&m.g===g).length]).filter(x=>x[1]);return `<div class="slot${!d&&h<NOW?' past':''}${ok&&+bk===d*100+h?' top':''}">${q.map(([g,c])=>`<i style="background:${G[g][2]}" title="${G[g][0]}: ${c}">${q.length>1?c:G[g][1]}</i>`).join('')}</div>`}).join('')+'</div>').join('')+'</div>'+
+ '<div class="keys">'+Object.values(G).map(g=>`<span class="tag" style="background:${g[2]}">${g[0]}</span>`).join('')+'</div><div id="txt">'+runs(st.m).map(([d,o])=>`<b>${dn(d)}</b>`+o.map(line).join('<br>')).join('')+'</div>'}
+function sheet(){const d=+$('fd').value,a=$('fa').value,o=AR[a],k=$('fg').value,g=o.g.includes(k)?k:o.g[0];$('fg').innerHTML=o.g.map(x=>`<option value="${x}">${G[x][0]}</option>`).join('');$('fg').value=g;$('au').textContent=`${o.u} · abre de ${o.o}:00 a ${o.c}:00`;
+ $('hs').innerHTML=Array.from({length:o.c-o.o},(_,i)=>o.o+i).filter(h=>d||h>=NOW).map(h=>{const w=st.m.filter(m=>m.d===d&&m.g===g&&m.h===h&&m.a===a&&m.p!=='Tú').map(m=>m.p).join(', ');return `<button data-h="${h}" aria-pressed="${has({g,d,h,a})}"><span>${h}:00 a ${h+1}:00</span><span>${w?'Va '+w:''}</span></button>`}).join('')}
+function mine(){const o=st.m.map((m,i)=>[m,i]).filter(([m])=>m.p==='Tú').sort(([a],[b])=>a.d-b.d||a.h-b.h);$('ml').innerHTML=o.map(([m,i])=>`<div class="plan"><div>${dn(m.d)}, ${m.h}:00 ${G[m.g][0]}<em>${m.a}</em></div><button data-x="${i}">Borrar</button></div>`).join('')||'<p style="margin-top:12px">No tienes horas marcadas.</p>'}
+function chat(){$('log').innerHTML=st.log.map((m,i)=>`<div><div class="who"><i style="background:${col[m.w]}">${m.w[0]}</i>${m.w}${m.w==='Ritmo'?' <small>BOT</small>':''}</div><p>${m.t}</p>${m.a?`<div class="row"><button class="ok" data-y="${i}" ${m.done?'disabled':''}>Confirmar</button><button data-n="${i}" ${m.done?'disabled':''}>Cancelar</button></div>`:''}</div>`).join('');$('log').scrollTop=1e6}
+const ask=a=>({t:'¿Te anoto así?\n'+say(a.map(x=>({p:'Tú',...x}))),a});
+const pre=[['@Ritmo mañana en Happy Time, de 1 a 2 DDR y de 2 a 3 maimai',()=>ask([{g:'ddr',d:1,h:13,a:X},{g:'maimai',d:1,h:14,a:X}])],
+ ['@Ritmo súmame a lo de Nico del sábado',()=>{const a=st.m.filter(m=>m.p==='Nico'&&m.d===5).map(({g,d,h,a})=>({g,d,h,a}));return ask(a)}],
+ ['@Ritmo ¿qué días va Nico a DDR?',()=>({t:say(st.m.filter(m=>m.p==='Nico'&&m.g==='ddr'),'Nada marcado.')})],
+ ['@Ritmo ¿cuándo voy yo?',()=>({t:say(st.m.filter(m=>m.p==='Tú'),'No tienes horas marcadas.')})],
+ ['@Ritmo voy mañana a las 9 pm a maimai',()=>({t:'A las 21:00 no se puede. Horario del martes 22/12: Happy Time, 10:00 a 20:00.'})],
+ ['@Ritmo borra las horas de Nico',()=>({t:'Solo puedo cambiar tus propias horas. Nico maneja las suyas.'})]];
+$('pre').innerHTML=pre.map((p,i)=>`<button data-p="${i}">${p[0]}</button>`).join('');
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const s=b.dataset;
+ if(s.h){flip({g:$('fg').value,d:+$('fd').value,h:+s.h,a:$('fa').value});sheet();board();$('hs').querySelector(`[data-h="${s.h}"]`)?.focus?.()}
+ if(s.x){st.m.splice(+s.x,1);mine();board()}
+ if(s.p){const[t,r]=pre[s.p];st.log.push({w:'Tú',t},{w:'Ritmo',...r()});chat()}
+ if(s.y||s.n){const m=st.log[+(s.y||s.n)];m.done=1;let t='Cancelado, no cambié nada.';if(s.y){m.a.forEach(x=>has(x)||flip(x));const w=[...new Set(st.m.filter(q=>q.p!=='Tú'&&m.a.some(x=>x.d===q.d&&x.h===q.h&&x.a===q.a)).map(q=>q.p))];t='Anotado.'+(w.length?` Coincides con ${w.join(', ')}.`:'');board()}st.log.push({w:'Ritmo',t});chat()}});
+$('mine').onclick=()=>{mine();$('dm').showModal()};$('xm').onclick=()=>$('dm').close();$('fa').innerHTML=Object.keys(AR).map(a=>`<option>${a}</option>`).join('');$('fa').value=X;
+$('fd').innerHTML=D.map((_,d)=>`<option value="${d}">${dn(d)}</option>`).join('');$('fg').value='maimai';$('fd').value='5';
+$('fd').onchange=$('fa').onchange=$('fg').onchange=sheet;$('new').onclick=()=>{sheet();$('dlg').showModal()};$('x').onclick=()=>$('dlg').close();
+const li=(i,a)=>$(i).innerHTML=a.map(([t,p])=>`<div><h3>${t}</h3><p>${p}</p></div>`).join('');
+li('me',[['Calendario y botones','Marcar varias horas de una vez, ver las tuyas y calendario fijado que se redibuja solo.'],['Permisos','Cada persona borra solo sus horas. El admin tiene un menú extra para editar las de cualquiera.'],['Asistente','Marca, desmarca y consulta. Solo lee los mensajes que lo mencionan.'],['Servicio para la VPS','Se levanta solo si se cae y copia la base cada medianoche.'],['Pruebas','La lógica está probada con Discord y OpenRouter simulados. Falta la prueba real con tus claves.']]);
+li('you',[['Crear la aplicación en Discord','Generar el token en el Developer Portal e invitar al bot. El README trae los pasos y permisos.'],['Completar arcades.json','Los demás arcades, juegos y días de la semana.'],['Tu ID de Discord','Va en ADMIN_ID, dentro del archivo .env.'],['Clave de OpenRouter','Con límite de gasto en la propia clave. Sin ella, el bot funciona solo con botones.'],['Copiarlo a la VPS','Corre con pm2 y Python 3.10 o superior. No necesita dominio ni puertos abiertos.'],['Publicar el calendario','Escribir /calendario en el canal donde debe quedar fijado.']]);
+li('decs',[['Modelo de IA','Claude Haiku 5.5. Se cambia en la constante MODELO por cualquiera de OpenRouter que admita salida estructurada.'],['Juegos','maimai, DDR, PIU, beatmania, SDVX y CHUNITHM.'],['Un lugar a la vez','Si marcas otro arcade a la misma hora, reemplaza al anterior.'],['Zona horaria','Chile continental para todo el grupo.'],['Anticipación','Se puede marcar hasta 14 días adelante. La imagen muestra 7 y el texto, todos.'],['Más de un juego por hora','Permitido, si es en el mismo arcade.']]);
+const ar=(x,y,r,c)=>`<g transform="translate(${x} ${y}) rotate(${r})"><path d="M0-46 46 0 28 18 13 3V46H-13V3L-28 18-46 0Z" fill="#200c1a" transform="translate(5 6)"/><path d="M0-46 46 0 28 18 13 3V46H-13V3L-28 18-46 0Z" fill="${c}" stroke="#fff" stroke-width="5" stroke-linejoin="round"/></g>`;
+$('arrows').innerHTML=ar(60,70,-90,'#5fe0f2')+ar(170,150,180,'#ffe54a')+ar(280,64,0,'#ffe54a')+ar(390,140,90,'#5fe0f2');
+const hot=window.claude?.hot,start=d=>{if(d?.k===3)st=d;board();chat()};
+hot?.snapshot?.(()=>st);hot?.ready?hot.ready(start):start(hot?.data);
+}</script></body></html>

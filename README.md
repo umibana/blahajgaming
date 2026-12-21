@@ -1,0 +1,67 @@
+# Ritmo
+
+Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un juego, un arcade y una hora**. Dos horas seguidas son dos marcas.
+
+![Calendario de ejemplo](docs/calendario-ejemplo.png)
+
+## Uso
+
+- **Marcar horas**: panel privado con día, arcade, juego y horas. Se guarda al instante.
+- **Mis horas**: lo que tienes marcado, con un menú para borrarlo. Nadie puede borrar lo de otra persona.
+- **@Ritmo voy mañana de 1 a 3 pm a DDR**: lo interpreta y pide confirmar.
+- **@Ritmo ¿quién va el sábado a maimai?**: responde con lo guardado.
+- **/calendario** (requiere «Gestionar servidor»): publica y fija el calendario en ese canal.
+
+Modelo de IA (`MODELO`), juegos y anticipación máxima están al principio de `bot.py`. La zona horaria va en `.env`.
+
+## Arcades
+
+Se editan en `arcades.json`; después hay que reiniciar el bot. Si hay un error, el bot no parte y dice cuál es.
+
+```json
+{
+  "arcade": "Happy Time",
+  "ubicacion": "Huérfanos 1117",
+  "juegos": ["maimai", "chunithm"],
+  "horario": { "L": "10am-8pm", "M": "10am-8pm", "X": "10am-8pm" }
+}
+```
+
+- Días: `L M X J V S D`. **X es miércoles.** Un día que no aparece está cerrado.
+- Horas en punto, con cierre hasta `12am`.
+- Juegos: `maimai`, `ddr`, `piu`, `beatmania`, `sdvx`, `chunithm`.
+
+## Admin
+
+Pon tu ID de Discord en `ADMIN_ID`, dentro de `.env`. En Discord: Ajustes > Avanzado > Modo desarrollador, y luego clic derecho en tu nombre > Copiar ID de usuario. Tus paneles **Marcar horas** y **Mis horas** tendrán un menú extra para elegir a cualquier persona y editar o borrar sus horas.
+
+## Crear el bot en Discord
+
+1. En <https://discord.com/developers/applications>, crea una aplicación. En **Bot**, genera el token. No hace falta activar intents privilegiados.
+2. En **OAuth2 > URL Generator**, marca `bot` y `applications.commands`. Permisos: ver canales, enviar mensajes, insertar enlaces, adjuntar archivos, leer el historial y fijar mensajes.
+3. Abre la URL generada e invítalo a tu servidor.
+
+## Probar en local
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # en Ubuntu: sudo apt install python3-venv
+cp .env.example .env    # completa el token y ADMIN_ID; la clave de OpenRouter es opcional
+.venv/bin/python test_bot.py
+.venv/bin/python bot.py
+```
+
+## Dejarlo en una VPS con pm2 (Python 3.10 o superior)
+
+```sh
+git clone URL_DEL_REPO ritmo && cd ritmo
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # en Ubuntu: sudo apt install python3-venv
+cp .env.example .env && chmod 600 .env && nano .env
+pm2 start bot.py --name ritmo --interpreter .venv/bin/python
+pm2 save
+pm2 logs ritmo
+```
+
+Para que vuelva tras reiniciar la VPS, pm2 necesita `pm2 startup` configurado una vez.
+
+Los datos viven en `ritmo.db`. Cada medianoche se copian a `respaldo.db`.
+Si cambias `.env`, `arcades.json` o `bot.py`: `pm2 restart ritmo`.
