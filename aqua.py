@@ -77,8 +77,9 @@ def tarjeta(juego, usuario, partida, previo, musica):
     if despues > antes > 0:
         a, b = (antes, despues) if juego == "mai2" else (f"{antes / 100:.2f}", f"{despues / 100:.2f}")
         renglones.append(f"Rating: {a} → {b}")
+    # El final de la URL es único a propósito: Discord puede fusionar las tarjetas de un mensaje que comparten enlace
     e = discord.Embed(title=discord.utils.escape_markdown(cancion.get("name") or f"Canción {numero}")[:250],
-                      url=f"{WEB}/u/{usuario}/{juego}", description="\n".join(renglones), color=COLORES.get(nivel, 0xFF5C9E))
+                      url=f"{WEB}/u/{usuario}/{juego}#{numero}-{nivel}", description="\n".join(renglones), color=COLORES.get(nivel, 0xFF5C9E))
     e.set_thumbnail(url=f"{WEB}/d/{juego}/music/{numero % 10000:06d}.png")
     e.set_footer(text=f"{nombre} · {dificultades.get(nivel, nivel)}{lv}")
     return e

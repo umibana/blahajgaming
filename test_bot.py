@@ -122,6 +122,7 @@ async def scores():
     a, b = (bot.aqua.tarjeta("mai2", "x", *n, musica) for n in nuevos)
     assert a.description == "**100,3132 %**  SSS\n+1,3132 % sobre su récord anterior\nRating: 13600 → 13615"
     assert a.footer.text == "maimai · MASTER 13.1" and a.thumbnail.url.endswith("/mai2/music/001553.png")
+    assert a.url != b.url
     assert b.title == "Canción 99999" and "FULL COMBO" in b.description
     assert "anterior" not in bot.aqua.tarjeta("mai2", "x", vieja, 32909, musica).description
     assert bot.aqua.puntaje("chu3", 1007500) == "1.007.500"
