@@ -22,6 +22,8 @@ from discord import app_commands, ui
 from discord.ext import tasks
 from PIL import ImageFont
 
+import aqua
+
 AQUI = Path(__file__).parent
 
 
@@ -39,6 +41,7 @@ MODELO = "anthropic/claude-haiku-5.5"  # cualquiera de OpenRouter que admita str
 # Búsqueda web de OpenRouter. "parallel" en modo "fast" cuesta US$ 0,001 por búsqueda.
 BUSQUEDA = {"engine": "parallel", "mode": "fast", "max_results": 5, "max_uses": 2}
 TZ = ZoneInfo(os.environ.get("ZONA_HORARIA") or "America/Santiago")
+ESPERA = 20  # segundos: en AquaDX la partida puede aparecer un poco después que su fecha
 DIAS_MAX = 14  # hasta cuántos días adelante se puede marcar
 JUEGOS = {  # clave: (nombre, abreviatura, color)
     "maimai": ("maimai", "MAI", "#ff8dbb"),
@@ -111,6 +114,10 @@ def abrir(ruta):
             arcade TEXT NOT NULL,
             PRIMARY KEY (usuario_id, juego, hora));
         CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor);
+        CREATE TABLE IF NOT EXISTS aqua (
+            usuario_id INTEGER, juego TEXT, username TEXT NOT NULL, canal INTEGER NOT NULL,
+            ultima TEXT NOT NULL,  -- fecha de la última partida ya revisada, como la entrega AquaDX
+            PRIMARY KEY (usuario_id, juego));
     """)
     return con
 
@@ -579,6 +586,8 @@ class Ritmo(discord.Client):
         self.con = con
         self.tree = app_commands.CommandTree(self)
         self.tree.add_command(calendario)
+        self.tree.add_command(aquadx)
+        self.vistas = {}  # {(usuario_id, juego): última fecha de AquaDX ya revisada}
         self.candado, self.pendiente = asyncio.Lock(), False
         # ponytail: memoria corta por canal, se pierde al reiniciar; guardarla en SQLite si hace falta
         self.avatares = {}
@@ -592,6 +601,7 @@ class Ritmo(discord.Client):
             await self.tree.sync()
             ajustar(self.con, comandos=comandos)
         self.medianoche.start()
+        self.scores.start()
 
     async def on_ready(self):
         log.info("Conectado como %s", self.user)
@@ -603,7 +613,44 @@ class Ritmo(discord.Client):
         self.con.backup(respaldo)
         respaldo.close()
         self.avatares.clear()  # por si alguien cambió su foto
+        aqua.canciones.clear()
         await self.refrescar()
+
+    @tasks.loop(minutes=5)
+    async def scores(self):
+        cuentas = defaultdict(list)
+        for uid, juego, username, canal, ultima in self.con.execute("SELECT * FROM aqua").fetchall():
+            cuentas[username].append((uid, juego, canal, ultima))
+        for username, filas in cuentas.items():
+            try:
+                fechas = await aqua.ultimas(username)
+                for uid, juego, canal, ultima in filas:
+                    await self.revisar(uid, juego, username, canal, ultima, fechas[juego])
+            except (*FALLAS_IA, discord.DiscordException) as e:  # se reintenta en la próxima vuelta
+                log.warning("No pude revisar los scores de %s: %r", username, e)
+
+    @scores.before_loop
+    async def esperar_conexion(self):
+        await self.wait_until_ready()
+
+    async def revisar(self, uid, juego, username, canal, ultima, fecha):
+        """Publica los récords nuevos, si los hay."""
+        if fecha <= ultima or fecha == self.vistas.get((uid, juego)):
+            return
+        await asyncio.sleep(ESPERA)
+        partidas = await aqua.historial(username, juego)
+        nuevos = aqua.records(juego, partidas, ultima)
+        if nuevos:
+            musica = await aqua.musica(juego)
+            tarjetas = [aqua.tarjeta(juego, username, p, previo, musica) for p, previo in nuevos]
+            cuantos = "un récord" if len(nuevos) == 1 else f"{len(nuevos)} récords"
+            for i in range(0, len(tarjetas), 10):  # Discord admite 10 por mensaje
+                await self.get_partial_messageable(canal).send(
+                    f"<@{uid}> hizo {cuantos} en {aqua.JUEGOS[juego][0]}" if not i else None, embeds=tarjetas[i:i + 10])
+        self.vistas[uid, juego] = fecha
+        with self.con:
+            self.con.execute("UPDATE aqua SET ultima=? WHERE usuario_id=? AND juego=? AND username=?",
+                             (max([ultima, *(p["userPlayDate"] for p in partidas)]), uid, juego, username))
 
     async def contenido(self):
         ref = ahora()
@@ -887,6 +934,39 @@ class Confirmar(ui.View):
     async def no(self, inter, _):
         self.stop()
         await inter.response.edit_message(content="Cancelado, no cambié nada.", view=None)
+
+
+@app_commands.command(description="Publica en este canal tus récords nuevos de AquaDX (sin usuario: deja de publicarlos)")
+@app_commands.describe(usuario="Tu nombre de usuario en aquadx.net")
+@app_commands.guild_only()
+async def aquadx(inter: discord.Interaction, usuario: app_commands.Range[str, 1, 40] = None):
+    con, uid = inter.client.con, inter.user.id
+    if not usuario:
+        with con:
+            habia = con.execute("DELETE FROM aqua WHERE usuario_id=?", (uid,)).rowcount
+        return await inter.response.send_message(
+            "Listo, ya no publico tus récords." if habia else "Escribe tu usuario de AquaDX en `usuario`.", ephemeral=True)
+    permisos = inter.app_permissions
+    en_hilo = isinstance(inter.channel, discord.Thread)
+    if not (permisos.view_channel and permisos.embed_links
+            and (permisos.send_messages_in_threads if en_hilo else permisos.send_messages)):
+        return await inter.response.send_message(
+            "Me faltan permisos en este canal: **Ver canal**, **Enviar mensajes** e **Insertar enlaces**.", ephemeral=True)
+    await inter.response.defer(ephemeral=True)
+    try:
+        fechas = await aqua.ultimas(usuario)
+    except aiohttp.ClientResponseError as e:
+        return await inter.followup.send(f"AquaDX no encontró a «{discord.utils.escape_markdown(usuario)}»."
+                                         if e.status == 404 else "AquaDX no responde bien ahora. Prueba más tarde.")
+    except FALLAS_IA:
+        return await inter.followup.send("No pude conectarme a AquaDX. Prueba más tarde.")
+    with con:  # parte desde ahora: no publica el historial
+        con.executemany("INSERT OR REPLACE INTO aqua VALUES (?,?,?,?,?)",
+                        [(uid, j, usuario, inter.channel_id, f) for j, f in fechas.items()])
+    for j in fechas:
+        inter.client.vistas.pop((uid, j), None)
+    juega = " y ".join(aqua.JUEGOS[j][0] for j, f in fechas.items() if f) or "maimai o CHUNITHM, cuando juegues"
+    await inter.followup.send(f"Listo. Aquí saldrán los récords nuevos de **{discord.utils.escape_markdown(usuario)}** en {juega}.")
 
 
 @app_commands.command(description="Publica y fija el calendario en este canal")

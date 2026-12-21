@@ -7,7 +7,7 @@ import sys
 import tempfile
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image, ImageDraw
 
@@ -109,6 +109,48 @@ def ultimo_arcade():
     assert not bot.ultimos_arcades(con, 2)
 
 
+async def scores():
+    def p(minuto, cancion, puntos, record=True, **mas):
+        return {"userPlayDate": f"2026-12-20 07:{minuto:02d}:00.0", "musicId": cancion, "level": 3, "achievement": puntos,
+                "isAchieveNewRecord": record, **mas}
+    vieja, corte = p(10, 11553, 990000), "2026-12-20 07:20:00.0"
+    todas = [vieja, p(30, 11553, 995000), p(31, 11553, 1003132, beforeRating=13600, afterRating=13615), p(32, 7, 32909),
+             p(33, 8, 980000, record=False), p(34, 99999, 900000, isFullCombo=True)]
+    nuevos = bot.aqua.records("mai2", todas, corte)
+    assert [(x["musicId"], x["achievement"], previo) for x, previo in nuevos] == [(11553, 1003132, 990000), (99999, 900000, None)]
+    musica = {"11553": {"name": "A*B", "notes": [{"lv": 1}, {"lv": 2}, {"lv": 3}, {"lv": 13.1}]}}
+    a, b = (bot.aqua.tarjeta("mai2", "x", *n, musica) for n in nuevos)
+    assert a.description == "**100,3132 %**  SSS\n+1,3132 % sobre su récord anterior\nRating: 13600 → 13615"
+    assert a.footer.text == "maimai · MASTER 13.1" and a.thumbnail.url.endswith("/mai2/music/001553.png")
+    assert b.title == "Canción 99999" and "FULL COMBO" in b.description
+    assert "anterior" not in bot.aqua.tarjeta("mai2", "x", vieja, 32909, musica).description
+    assert bot.aqua.puntaje("chu3", 1007500) == "1.007.500"
+
+    bot.ESPERA = 0
+    c = bot.Ritmo(bot.abrir(":memory:"))
+    canal = NS(send=AsyncMock())
+    c.get_partial_messageable = lambda _: canal
+    c.con.execute("INSERT INTO aqua VALUES (1, 'mai2', 'x', 5, ?)", (corte,))
+    fin = "2026-12-20 07:40:00.0"
+    with patch.multiple(bot.aqua, ultimas=AsyncMock(return_value={"mai2": corte, "chu3": ""}),
+                        historial=AsyncMock(return_value=todas), musica=AsyncMock(return_value=musica)):
+        await c.scores.coro(c)
+        await c.scores.coro(c)
+        bot.aqua.historial.assert_not_awaited()  # sin partidas nuevas no se baja el historial
+        bot.aqua.ultimas.return_value = {"mai2": fin, "chu3": ""}
+        canal.send.side_effect = bot.discord.DiscordException("sin red")
+        await c.scores.coro(c)  # falla el envío: no se pierde
+        canal.send.side_effect = None
+        for _ in range(3):
+            await c.scores.coro(c)
+        assert canal.send.await_count == 2 and len(canal.send.await_args.kwargs["embeds"]) == 2
+        assert canal.send.await_args.args == ("<@1> hizo 2 récords en maimai",)
+        c.vistas.clear()  # tras reiniciar no repite
+        for _ in range(3):
+            await c.scores.coro(c)
+        assert canal.send.await_count == 2
+
+
 def inter(cliente, uid, nombre):
     return NS(client=cliente, user=NS(id=uid, display_name=nombre), response=AsyncMock(), message=NS(content="x"))
 
@@ -120,7 +162,7 @@ async def flujo():
     nico, vale, jefe = (NS(id=i, display_name=n) for i, n in ((1, "Nico"), (2, "Vale"), (99, "Jefe")))
     assert bot.Tablero().is_persistent()
     c.tree.sync = AsyncMock()
-    c.medianoche.start = lambda: None
+    c.medianoche.start = c.scores.start = lambda: None
     await c.setup_hook()
     await c.setup_hook()
     c.tree.sync.assert_awaited_once()  # el segundo arranque no vuelve a registrar los comandos
@@ -260,6 +302,7 @@ entorno()
 datos()
 validacion()
 ultimo_arcade()
+asyncio.run(scores())
 asyncio.run(flujo())
 dibujo(sys.argv[1] if len(sys.argv) > 1 else None)
 print("ok")

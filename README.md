@@ -13,6 +13,7 @@ Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un ju
 - **@Ritmo muéstrame el calendario** (o el botón **Ver calendario**): imagen de la semana con las fotos de perfil. Acepta filtros, como «del sábado» o «de maimai».
 - **@Ritmo ¿cómo mejoro en DDR?**: también conversa de cualquier tema y recuerda los últimos mensajes que le escribieron en ese canal. Si hace falta, busca en internet y cita las fuentes (`BUSQUEDA` en `bot.py`; tiene un costo aparte por búsqueda).
 - **/calendario** (requiere «Gestionar servidor»): publica y fija el calendario en ese canal.
+- **/aquadx `usuario`**: publica en ese canal tus récords nuevos de maimai y CHUNITHM en [AquaDX](https://aquadx.net). Revisa cada 5 minutos y no pide contraseña. Sin `usuario`, deja de publicarlos.
 
 Modelo de IA (`MODELO`), juegos y anticipación máxima están al principio de `bot.py`. La zona horaria va en `.env`.
 
