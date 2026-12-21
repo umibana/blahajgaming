@@ -107,6 +107,11 @@ async def flujo():
     c.refrescar = AsyncMock()
     nico, vale, jefe = (NS(id=i, display_name=n) for i, n in ((1, "Nico"), (2, "Vale"), (99, "Jefe")))
     assert bot.Tablero().is_persistent()
+    c.tree.sync = AsyncMock()
+    c.medianoche.start = lambda: None
+    await c.setup_hook()
+    await c.setup_hook()
+    c.tree.sync.assert_awaited_once()  # el segundo arranque no vuelve a registrar los comandos
     ficha = bot.Ficha(con, nico, "piu", A)
     ficha.dia = SAB
     ficha.armar()

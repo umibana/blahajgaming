@@ -577,7 +577,11 @@ class Ritmo(discord.Client):
 
     async def setup_hook(self):
         self.add_view(Tablero())
-        await self.tree.sync()
+        # Discord limita este registro: repetirlo en cada arranque puede demorar la conexión un minuto
+        comandos = json.dumps([c.to_dict(self.tree) for c in self.tree.get_commands()], sort_keys=True, default=str)
+        if ajustes(self.con).get("comandos") != comandos:
+            await self.tree.sync()
+            ajustar(self.con, comandos=comandos)
         self.medianoche.start()
 
     async def on_ready(self):
