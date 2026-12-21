@@ -1,11 +1,79 @@
 [
+
+  {
+    "arcade": "Orphen Rythm center",
+    "ubicacion": "Carmen 557",
+    "juegos": ["ongeki","chunithm","beatmania","sdvx"],
+    "horario":{
+      "V": "5pm-10pm",
+      "S": "5pm-10pm"
+    }
+  },
+  {
+    "arcade": "Kaneda Games",
+    "ubicacion": "11151 Los Mimbres",
+    "juegos": ["piu","ddr"],
+    "horario":{
+      "L": "10am-8pm",
+      "M": "10am-8pm",
+      "X": "10am-8pm",
+      "J": "10am-8pm",
+      "V": "10am-8pm",
+      "S": "10am-8pm",
+      "D": "10am-8pm"
+    }
+  },
   {
     "arcade": "Happy Time",
     "ubicacion": "Huérfanos 1117",
     "juegos": ["maimai"],
     "horario": {
       "L": "10am-8pm",
-      "M": "10am-8pm"
+      "M": "10am-8pm",
+      "X": "10am-8pm",
+      "J": "10am-8pm",
+      "V": "10am-8pm",
+      "S": "10am-8pm",
+      "D": "10am-8pm"
+    }
+  },
+  {
+    "arcade": "Entretenimientos Diana Merced",
+    "ubicacion": "Merced 839, Santiago",
+    "juegos": ["ddr", "piu", "beatmania"],
+    "horario": {
+      "L": "12pm-7pm",
+      "M": "12pm-7pm",
+      "X": "12pm-7pm",
+      "J": "12pm-7pm",
+      "V": "12pm-7pm",
+      "S": "12pm-7pm"
+    }
+  },
+  {
+    "arcade": "Portal Friki",
+    "ubicacion": "Manuel Antonio Matta 269, La Serena",
+    "juegos": ["maimai", "ddr", "piu", "beatmania", "sdvx"],
+    "horario": {
+      "L": "12pm-8pm",
+      "M": "12pm-8pm",
+      "X": "12pm-8pm",
+      "J": "12pm-8pm",
+      "V": "12pm-8pm",
+      "S": "12pm-8pm",
+      "D": "12pm-8pm"
+    }
+  },
+  {
+    "arcade": "Juegos Diana San Diego",
+    "ubicacion": "San Diego 438, Santiago",
+    "juegos": ["ddr", "piu"],
+    "horario": {
+      "X": "2pm-8pm",
+      "J": "2pm-8pm",
+      "V": "1pm-7pm",
+      "S": "1pm-7pm",
+      "D": "1pm-7pm"
     }
   }
 ]
