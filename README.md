@@ -12,7 +12,7 @@ Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un ju
 - **@Ritmo voy mañana de 1 a 3 pm a DDR**: lo interpreta y pide confirmar.
 - **@Ritmo ¿quién va el sábado a maimai?**: responde con lo guardado.
 - **@Ritmo muéstrame el calendario** (o el botón **Ver calendario**): imagen con nombres y avatares. Acepta filtros, como «del sábado» o «de maimai».
-- **@Ritmo ¿cómo mejoro en DDR?**: también conversa de cualquier tema y recuerda los últimos mensajes que le escribieron en ese canal. No tiene acceso a internet.
+- **@Ritmo ¿cómo mejoro en DDR?**: también conversa de cualquier tema y recuerda los últimos mensajes que le escribieron en ese canal. Si hace falta, busca en internet y cita las fuentes (`BUSQUEDA` en `bot.py`; tiene un costo aparte por búsqueda).
 - **/calendario** (requiere «Gestionar servidor»): publica y fija el calendario en ese canal.
 
 Modelo de IA (`MODELO`), juegos y anticipación máxima están al principio de `bot.py`. La zona horaria va en `.env`.

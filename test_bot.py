@@ -163,6 +163,14 @@ async def flujo():
     assert (await c.responder("muéstrame el calendario", vale))[1]["file"].filename == "calendario.png"
     bot.interpretar.return_value = {**base, "accion": "calendario", "persona": "nadie"}
     assert await c.responder("calendario de nadie", vale) == (bot.NADA, {})
+    # Busca en internet y cita solo enlaces https, sin repetir
+    def cita(url, titulo):
+        return {"type": "url_citation", "url_citation": {"url": url, "title": titulo}}
+    bot.openrouter = AsyncMock(return_value={"content": "Salió ayer.", "annotations": [
+        cita("https://a.cl/x", "Nota [1]"), cita("https://a.cl/x", "Nota"), cita("javascript:x", "malo")]})
+    bot.interpretar.return_value = {**base, "accion": "buscar"}
+    assert (await c.responder("¿qué salió?", vale))[0] == "Salió ayer.\n-# Fuentes: [Nota  1](<https://a.cl/x>)"
+    assert bot.openrouter.call_args.kwargs["tools"][0]["type"] == "openrouter:web_search"
     # Conversa y recuerda el hilo, separado por canal
     bot.interpretar.return_value = {**base, "accion": "conversar", "texto": "Prueba con barra."}
     assert await c.responder("¿cómo mejoro en DDR?", vale, 7) == ("Prueba con barra.", {})
