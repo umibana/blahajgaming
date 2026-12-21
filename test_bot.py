@@ -136,7 +136,7 @@ async def flujo():
     await admin.sel_borrar.callback(inter(c, 99, "Jefe"))
     assert [f[3] for f in bot.buscar(con, SAB, SAB)] == [H(SAB, 17)]
 
-    base = {"marcas": [], "desde": None, "hasta": None, "juego": None, "arcade": None, "persona": None, "pregunta": None}
+    base = {"marcas": [], "desde": None, "hasta": None, "juego": None, "arcade": None, "persona": None, "texto": None}
     bot.interpretar = AsyncMock(return_value={**base, "accion": "marcar", "marcas": [m("2026-12-26", 17)]})
     texto, vista = await c.responder("voy", vale)
     assert "maimai en Arcade Uno" in texto and not bot.buscar(con, SAB, SAB, "maimai")  # falta confirmar
@@ -155,6 +155,14 @@ async def flujo():
     _, vista = await c.responder("ya no voy", vale)
     await vista.si.callback(inter(c, 2, "Vale"))
     assert [f[1] for f in bot.buscar(con, SAB, SAB)] == ["Nico"]
+    # Conversa y recuerda el hilo, separado por canal
+    bot.interpretar.return_value = {**base, "accion": "conversar", "texto": "Prueba con barra."}
+    assert await c.responder("¿cómo mejoro en DDR?", vale, 7) == ("Prueba con barra.", None)
+    await c.responder("¿y en PIU?", vale, 7)
+    previos = bot.interpretar.call_args.args[-1]
+    assert [p["content"] for p in previos] == ["Vale: ¿cómo mejoro en DDR?", "Prueba con barra."]
+    await c.responder("hola", vale, 8)
+    assert bot.interpretar.call_args.args[-1] == []
     for roto in ({}, {**base, "accion": "marcar", "marcas": [m("mañana", 17)]}, []):
         bot.interpretar.return_value = roto
         assert "No pude interpretar" in (await c.responder("?", vale))[0]

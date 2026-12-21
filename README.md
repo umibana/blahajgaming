@@ -10,6 +10,7 @@ Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un ju
 - **Mis horas**: lo que tienes marcado, con un menú para borrarlo. Nadie puede borrar lo de otra persona.
 - **@Ritmo voy mañana de 1 a 3 pm a DDR**: lo interpreta y pide confirmar.
 - **@Ritmo ¿quién va el sábado a maimai?**: responde con lo guardado.
+- **@Ritmo ¿cómo mejoro en DDR?**: también conversa de cualquier tema y recuerda los últimos mensajes que le escribieron en ese canal. No tiene acceso a internet.
 - **/calendario** (requiere «Gestionar servidor»): publica y fija el calendario en ese canal.
 
 Modelo de IA (`MODELO`), juegos y anticipación máxima están al principio de `bot.py`. La zona horaria va en `.env`.
@@ -50,13 +51,12 @@ cp .env.example .env    # completa el token y ADMIN_ID; la clave de OpenRouter e
 .venv/bin/python bot.py
 ```
 
-## Dejarlo en una VPS con pm2 (Python 3.10 o superior)
+## Dejarlo en una VPS con pm2 y [uv](https://docs.astral.sh/uv/) (Python 3.10 o superior)
 
 ```sh
 git clone URL_DEL_REPO ritmo && cd ritmo
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # en Ubuntu: sudo apt install python3-venv
 cp .env.example .env && chmod 600 .env && nano .env
-pm2 start bot.py --name ritmo --interpreter .venv/bin/python
+pm2 start "$(which uv)" --name ritmo --interpreter none -- run --with-requirements requirements.txt bot.py
 pm2 save
 pm2 logs ritmo
 ```

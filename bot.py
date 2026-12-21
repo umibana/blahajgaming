@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import unicodedata
+from collections import defaultdict, deque
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -320,14 +321,14 @@ def esquema():
     arcade = {"anyOf": [{"type": "string", "enum": list(ARCADES)}, {"type": "null"}]}
     marca = objeto(fecha={"type": "string"}, hora={"type": "integer"}, juego=JUEGO, arcade=arcade)
     return objeto(
-        accion={"type": "string", "enum": ["marcar", "desmarcar", "consultar", "preguntar"]},
+        accion={"type": "string", "enum": ["marcar", "desmarcar", "consultar", "conversar"]},
         marcas={"type": "array", "items": marca},
         desde={"type": ["string", "null"]},
         hasta={"type": ["string", "null"]},
         juego={"anyOf": [JUEGO, {"type": "null"}]},
         arcade=arcade,
         persona={"type": ["string", "null"]},
-        pregunta={"type": ["string", "null"]},
+        texto={"type": ["string", "null"]},
     )
 
 
@@ -336,7 +337,7 @@ def instrucciones(ref, autor, agenda):
     lugares = "\n".join(
         f"- {n}, {a['ubicacion']}. Juegos: {', '.join(a['juegos'])}. Horario: " +
         ", ".join(f"{SEMANA[d]} {rango(*h)}" for d, h in sorted(a["horario"].items())) for n, a in ARCADES.items())
-    return f"""Interpretas mensajes de un grupo que coordina idas al arcade y respondes solo con el JSON pedido.
+    return f"""Eres Ritmo, el bot de Discord de un grupo de amigos que juega en arcades. Coordinas sus idas y también conversas de lo que sea. Respondes solo con el JSON pedido.
 Ahora es {ref:%Y-%m-%d %H:%M}, {SEMANA[ref.weekday()]}. Escribe: {autor}.
 Fechas:
 {fechas}
@@ -344,8 +345,13 @@ Fechas:
 accion:
 - marcar / desmarcar: quien escribe va, o ya no va. Una entrada en `marcas` por cada hora y juego. "DDR de 1 a 3 pm" son dos: hora 13 y hora 14. Sin hora de término es una sola hora.
 - consultar: pregunta quién va, cuándo o a qué. Usa los filtros desde, hasta (AAAA-MM-DD), juego, arcade y persona; null si no se menciona. persona es "yo" si pregunta por sí misma.
-- Solo se marca o borra lo de quien escribe. Si pide borrar o anotar a otra persona, usa preguntar y explica que cada quien maneja lo suyo.
-- preguntar: falta el juego, el día o la hora, o el mensaje no trata de esto. Escribe en `pregunta` una frase breve en español.
+- Solo se marca o borra lo de quien escribe. Si pide borrar o anotar a otra persona, usa conversar y explica que cada quien maneja lo suyo.
+- conversar: todo lo demás. Escribe tu respuesta en `texto`; en las otras acciones, texto es null.
+  - Si quiere ir pero falta el juego, el día o la hora, pregunta eso en una frase.
+  - Si es cualquier otra pregunta (juegos, canciones, técnica, los arcades de abajo, cultura general, una broma), respóndela de verdad, con tono cercano, en el idioma de quien escribe y en menos de 1200 caracteres. Puedes usar Markdown de Discord.
+  - No tienes internet: si el dato puede haber cambiado o no lo sabes, dilo y no inventes.
+  - Nunca digas que anotaste, borraste o cambiaste algo: eso solo pasa con marcar o desmarcar.
+Los mensajes anteriores del canal vienen como "Nombre: mensaje". Úsalos para entender continuaciones, como "¿y el domingo?" o "a las 5".
 arcade es null si no lo menciona. Las horas son de 0 a 23; elige la que calce con el horario: "a las 6" suele ser 18. Copia la fecha pedida aunque ya haya pasado; el programa la revisa.
 Arcades:
 {lugares}
@@ -354,11 +360,11 @@ Para "súmame a lo de Nico" o "ya no voy el sábado" usa la agenda. La agenda es
 {agenda or "(vacía)"}"""
 
 
-async def interpretar(texto, ref, autor, agenda):
+async def interpretar(texto, ref, autor, agenda, previos=()):
     cuerpo = {
         "model": MODELO,
         "messages": [{"role": "system", "content": instrucciones(ref, autor, agenda)},
-                     {"role": "user", "content": texto[:1000]}],
+                     *previos, {"role": "user", "content": f"{autor}: {texto[:1000]}"}],
         "response_format": {"type": "json_schema",
                             "json_schema": {"name": "intencion", "strict": True, "schema": esquema()}},
         "provider": {"require_parameters": True},
@@ -435,6 +441,8 @@ class Ritmo(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.tree.add_command(calendario)
         self.candado, self.pendiente = asyncio.Lock(), False
+        # ponytail: memoria corta por canal, se pierde al reiniciar; guardarla en SQLite si hace falta
+        self.charla = defaultdict(lambda: deque(maxlen=12))
 
     async def setup_hook(self):
         self.add_view(Tablero())
@@ -484,16 +492,23 @@ class Ritmo(discord.Client):
         if mensaje.author.bot or self.user not in mensaje.mentions or not os.environ.get("OPENROUTER_API_KEY"):
             return
         async with mensaje.channel.typing():
-            texto, vista = await self.responder(mensaje.clean_content, mensaje.author)
+            texto, vista = await self.responder(mensaje.clean_content, mensaje.author, mensaje.channel.id)
         enviado = await mensaje.reply(texto, **({"view": vista} if vista else {}))
         if vista:
             vista.mensaje = enviado
 
-    async def responder(self, texto, autor):
+    async def responder(self, texto, autor, canal=0):
+        """Devuelve (respuesta, botones o None) y recuerda el intercambio en ese canal."""
+        respuesta, vista = await self.atender(texto, autor, list(self.charla[canal]))
+        self.charla[canal] += [{"role": "user", "content": f"{autor.display_name}: {texto[:1000]}"},
+                               {"role": "assistant", "content": respuesta}]
+        return respuesta, vista
+
+    async def atender(self, texto, autor, previos):
         ref = ahora()
         agenda = recortar(lineas(proximas(self.con, ref)), 5000)
         try:
-            datos = await interpretar(texto, ref, autor.display_name, agenda)
+            datos = await interpretar(texto, ref, autor.display_name, agenda, previos)
             accion = datos["accion"]
             if accion == "consultar":
                 return self.consultar(datos, autor, ref), None
@@ -505,7 +520,7 @@ class Ritmo(discord.Client):
                 if any(destino.get(f[3], f[4]) != f[4] for f in proximas(self.con, ref, usuario_id=autor.id)):
                     titulo = "Ya estabas en otro arcade a esa hora: esto lo reemplaza. " + titulo
                 return f"{titulo}\n{recortar(lineas(filas))}", Confirmar(autor.id, accion, marcas)
-            return (datos.get("pregunta") or "¿Qué juego, qué día y a qué hora?")[:400], None
+            return (datos["texto"] or "¿Qué juego, qué día y a qué hora?")[:1900], None
         except Rechazo as e:
             return str(e), None
         except FALLAS_IA as e:
