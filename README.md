@@ -2,7 +2,8 @@
 
 Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un juego, un arcade y una hora**. Dos horas seguidas son dos marcas.
 
-![Calendario de ejemplo](docs/calendario-ejemplo.png)
+![Calendario fijado](docs/calendario-ejemplo.png)
+![Imagen con nombres](docs/agenda-ejemplo.png)
 
 ## Uso
 
@@ -10,6 +11,7 @@ Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un ju
 - **Mis horas**: lo que tienes marcado, con un menú para borrarlo. Nadie puede borrar lo de otra persona.
 - **@Ritmo voy mañana de 1 a 3 pm a DDR**: lo interpreta y pide confirmar.
 - **@Ritmo ¿quién va el sábado a maimai?**: responde con lo guardado.
+- **@Ritmo muéstrame el calendario** (o el botón **Ver calendario**): imagen con nombres y avatares. Acepta filtros, como «del sábado» o «de maimai».
 - **@Ritmo ¿cómo mejoro en DDR?**: también conversa de cualquier tema y recuerda los últimos mensajes que le escribieron en ese canal. No tiene acceso a internet.
 - **/calendario** (requiere «Gestionar servidor»): publica y fija el calendario en ese canal.
 

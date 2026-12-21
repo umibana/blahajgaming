@@ -9,6 +9,7 @@ import sqlite3
 import unicodedata
 from collections import defaultdict, deque
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -43,6 +44,8 @@ JUEGOS = {  # clave: (nombre, abreviatura, color)
     "chunithm": ("CHUNITHM", "CHU", "#ffe54a"),
 }
 SEMANA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre"]
 log = logging.getLogger("ritmo")
 
 
@@ -201,12 +204,13 @@ def horario_dia(arcade, dia):
     return rango(*horas) if horas else "cerrado"
 
 
-def lineas(filas):
-    """Agrupa horas seguidas con el mismo juego, el mismo arcade y la misma gente."""
+def agrupar(filas):
+    """{día: [(desde, hasta, juego, arcade, [(usuario_id, nombre)])]}. Une horas seguidas con la misma gente."""
     dias = {}
-    for _, nombre, juego, hora, arcade in filas:
-        dias.setdefault(hora[:10], {}).setdefault((juego, arcade), {}).setdefault(int(hora[11:]), []).append(nombre)
-    salida = []
+    for uid, nombre, juego, hora, arcade in filas:
+        dias.setdefault(date.fromisoformat(hora[:10]), {}).setdefault((juego, arcade), {}).setdefault(
+            int(hora[11:]), []).append((uid, nombre))
+    salida = {}
     for dia, grupos in dias.items():
         tramos = []
         for (juego, arcade), horas in grupos.items():
@@ -216,9 +220,16 @@ def lineas(filas):
                     ultimo[1] = h + 1
                 else:
                     tramos.append([h, h + 1, juego, arcade, horas[h]])
-        salida.append(f"**{nombre_dia(date.fromisoformat(dia)).capitalize()}**")
-        salida += [f"`{rango(a, b)}` {JUEGOS[j][0]} en {lugar}: {discord.utils.escape_markdown(', '.join(g))}"
-                   for a, b, j, lugar, g in sorted(tramos, key=lambda t: (t[0], t[2], t[3]))]
+        salida[dia] = sorted(tramos, key=lambda t: (t[0], t[2], t[3]))
+    return salida
+
+
+def lineas(filas):
+    salida = []
+    for dia, tramos in agrupar(filas).items():
+        salida.append(f"**{nombre_dia(dia).capitalize()}**")
+        salida += [f"`{rango(a, b)}` {JUEGOS[j][0]} en {lugar}: "
+                   + discord.utils.escape_markdown(", ".join(n for _, n in gente)) for a, b, j, lugar, gente in tramos]
     return salida
 
 
@@ -233,8 +244,15 @@ def recortar(renglones, maximo=1900):
 
 # ---------- Imagen ----------
 
+@lru_cache
 def fuente(px):
     return ImageFont.truetype(str(AQUI / "fuente.ttf"), px)
+
+
+def dibujable(nombre):
+    """Quita emojis y símbolos que la fuente no trae."""
+    limpio = "".join(c for c in nombre if unicodedata.category(c) not in ("So", "Sk", "Cf", "Cs", "Co", "Cn", "Mn"))
+    return " ".join(limpio.split()) or "?"
 
 
 def iniciales(arcade):
@@ -256,7 +274,7 @@ def dibujar(filas, ref):
     dias = [ref.date() + timedelta(days=i) for i in range(7)]
     celdas = {}
     for _, nombre, juego, hora, arcade in filas:
-        celdas.setdefault(hora, {}).setdefault((juego, arcade), []).append(nombre)
+        celdas.setdefault(hora, {}).setdefault((juego, arcade), []).append(dibujable(nombre))
     visibles = [f for f in filas if f[3][:10] <= dias[-1].isoformat()]
     mejor = mejor_hora(visibles)
     if mejor:
@@ -308,6 +326,116 @@ def dibujar(filas, ref):
     return salida
 
 
+MAX_TARJETAS = 30  # para que la imagen no crezca sin límite
+
+
+def dibujar_agenda(filas, avatares, titulo):
+    """PNG con una tarjeta por tramo y el avatar y nombre de cada persona. Se dibuja al doble y se reduce."""
+    z, ancho, margen, col = 2, 1200, 36, 150
+    ancho_t = (ancho - margen * 2 - col - 18) // 2
+    tinta, claro, suave = "#200c1a", "#ffffff", "#d3aec3"
+    total = sum(len(t) for t in agrupar(filas).values())
+
+    # 1. Medir: cada tarjeta acomoda sus personas en tantas líneas como haga falta
+    def acomodar(gente):
+        pos, x, y = [], 0, 0
+        for uid, nombre in gente:
+            nombre = dibujable(nombre)
+            while fuente(20).getlength(nombre) > ancho_t - 90:
+                nombre = nombre.rstrip("…")[:-1] + "…"
+            w = 40 + 8 + fuente(20).getlength(nombre) + 18
+            if x and x + w > ancho_t - 32:
+                x, y = 0, y + 50
+            pos.append((x, y, uid, nombre))
+            x += w
+        return pos, y + 40
+
+    dias, quedan, y = [], MAX_TARJETAS, 178
+    for dia, tramos in agrupar(filas).items():
+        tramos = tramos[:quedan]
+        quedan -= len(tramos)
+        if not tramos:
+            break
+        filas_t, y0 = [], y
+        for i in range(0, len(tramos), 2):
+            par = [(t, *acomodar(t[4])) for t in tramos[i:i + 2]]
+            alto = max(p[2] for p in par) + 112
+            filas_t.append((y, alto, par))
+            y += alto + 16
+        dias.append((dia, y0, y - 16, filas_t))
+        y += 18
+    alto_total = y + (44 if total > MAX_TARJETAS else 8)
+
+    # 2. Dibujar
+    img = Image.new("RGB", (ancho * z, alto_total * z), "#1b0a16")
+    d = ImageDraw.Draw(img)
+
+    def caja(x0, y0, x1, y1, radio, color, **extra):
+        d.rounded_rectangle((x0 * z, y0 * z, x1 * z, y1 * z), radio * z, fill=color, **extra)
+
+    def texto(x, y, t, px, color, ancla="lm"):
+        d.text((x * z, y * z), t, font=fuente(px * z), fill=color, anchor=ancla)
+
+    caja(0, 0, ancho, 142, 0, "#ff5c9e")
+    flecha = [(0, -46), (46, 0), (28, 18), (13, 3), (13, 46), (-13, 46), (-13, 3), (-28, 18), (-46, 0)]
+    for n, (giro, color) in enumerate([(3, "#5fe0f2"), (2, "#ffe54a"), (0, "#ffe54a"), (1, "#5fe0f2")]):
+        puntos = flecha
+        for _ in range(giro):
+            puntos = [(-b, a) for a, b in puntos]
+        cx, cy = 822 + n * 98, 58 if n % 2 else 84
+        for dx, dy, relleno, borde in ((5, 6, tinta, tinta), (0, 0, color, claro)):
+            pts = [((cx + a * .95 + dx) * z, (cy + b * .95 + dy) * z) for a, b in puntos]
+            d.polygon(pts, fill=relleno)
+            d.line([*pts, *pts[:2]], fill=borde, width=4 * z, joint="curve")
+    px = 46
+    while fuente(px).getlength(titulo) > 720:
+        px -= 2
+    texto(margen, 52, titulo, px, tinta)
+    mejor = mejor_hora(filas)
+    personas = len({f[0] for f in filas})
+    sub = f"{personas} persona{'s' * (personas != 1)}"
+    if mejor:
+        cuando = date.fromisoformat(mejor[0][:10])
+        sub = f"Mejor hora: {nombre_dia(cuando)}, {mejor[0][11:]}:00 · {mejor[2]} personas"
+    texto(margen, 104, sub, 24, tinta)
+
+    for dia, y0, y1, filas_t in dias:
+        caja(margen, y0, margen + col - 22, y1, 16, "#331a2b")
+        cx, cy = margen + (col - 22) / 2, (y0 + y1) / 2
+        texto(cx, cy - 38, SEMANA[dia.weekday()], 20, "#ffe54a", "mm")
+        texto(cx, cy + 4, str(dia.day), 48, claro, "mm")
+        texto(cx, cy + 42, MESES[dia.month - 1], 18, suave, "mm")
+        for yt, alto, par in filas_t:
+            for i, ((a, b, juego, arcade, _), pos, _) in enumerate(par):
+                x = margen + col + i * (ancho_t + 18)
+                nombre, _, color = JUEGOS[juego]
+                caja(x, yt, x + ancho_t, yt + alto, 16, "#331a2b")
+                caja(x, yt, x + ancho_t, yt + 50, 16, color)
+                caja(x, yt + 30, x + ancho_t, yt + 50, 0, color)
+                texto(x + 16, yt + 25, nombre, 26, tinta)
+                texto(x + ancho_t - 16, yt + 25, rango(a, b), 20, tinta, "rm")
+                lugar = dibujable(arcade)
+                texto(x + 16, yt + 70, lugar if len(lugar) <= 40 else lugar[:39] + "…", 17, suave)
+                for px_, py, uid, persona in pos:
+                    ax, ay = x + 16 + px_, yt + 92 + py
+                    foto = avatares.get(uid)
+                    if foto:
+                        lado = 40 * z
+                        mascara = Image.new("L", (lado, lado), 0)
+                        ImageDraw.Draw(mascara).ellipse((0, 0, lado - 1, lado - 1), fill=255)
+                        img.paste(foto.resize((lado, lado)), (int(ax * z), int(ay * z)), mascara)
+                    else:
+                        caja(ax, ay, ax + 40, ay + 40, 20, color)
+                        texto(ax + 20, ay + 20, persona[0].upper(), 20, tinta, "mm")
+                    texto(ax + 48, ay + 20, persona, 20, claro)
+    if total > MAX_TARJETAS:
+        texto(ancho / 2, y + 14, f"y {total - MAX_TARJETAS} tramos más", 20, suave, "mm")
+    salida = io.BytesIO()
+    img.resize((ancho, alto_total), Image.LANCZOS).save(salida, "PNG")
+    salida.seek(0)
+    return salida
+
+
 # ---------- Lenguaje natural ----------
 
 def objeto(**props):
@@ -321,7 +449,7 @@ def esquema():
     arcade = {"anyOf": [{"type": "string", "enum": list(ARCADES)}, {"type": "null"}]}
     marca = objeto(fecha={"type": "string"}, hora={"type": "integer"}, juego=JUEGO, arcade=arcade)
     return objeto(
-        accion={"type": "string", "enum": ["marcar", "desmarcar", "consultar", "conversar"]},
+        accion={"type": "string", "enum": ["marcar", "desmarcar", "consultar", "calendario", "conversar"]},
         marcas={"type": "array", "items": marca},
         desde={"type": ["string", "null"]},
         hasta={"type": ["string", "null"]},
@@ -345,6 +473,7 @@ Fechas:
 accion:
 - marcar / desmarcar: quien escribe va, o ya no va. Una entrada en `marcas` por cada hora y juego. "DDR de 1 a 3 pm" son dos: hora 13 y hora 14. Sin hora de término es una sola hora.
 - consultar: pregunta quién va, cuándo o a qué. Usa los filtros desde, hasta (AAAA-MM-DD), juego, arcade y persona; null si no se menciona. persona es "yo" si pregunta por sí misma.
+- calendario: pide ver, mostrar o generar el calendario, la agenda o una imagen de los planes. El programa envía la imagen. Usa los mismos filtros de consultar.
 - Solo se marca o borra lo de quien escribe. Si pide borrar o anotar a otra persona, usa conversar y explica que cada quien maneja lo suyo.
 - conversar: todo lo demás. Escribe tu respuesta en `texto`; en las otras acciones, texto es null.
   - Si quiere ir pero falta el juego, el día o la hora, pregunta eso en una frase.
@@ -378,6 +507,9 @@ async def interpretar(texto, ref, autor, agenda, previos=()):
 
 
 FALLAS_IA = (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, TypeError, ValueError)
+
+
+NADA = "No hay nada marcado con esos datos. ¿Partes tú?"
 
 
 class Rechazo(Exception):
@@ -442,6 +574,7 @@ class Ritmo(discord.Client):
         self.tree.add_command(calendario)
         self.candado, self.pendiente = asyncio.Lock(), False
         # ponytail: memoria corta por canal, se pierde al reiniciar; guardarla en SQLite si hace falta
+        self.avatares = {}
         self.charla = defaultdict(lambda: deque(maxlen=12))
 
     async def setup_hook(self):
@@ -458,6 +591,7 @@ class Ritmo(discord.Client):
         respaldo = sqlite3.connect(AQUI / "respaldo.db")
         self.con.backup(respaldo)
         respaldo.close()
+        self.avatares.clear()  # por si alguien cambió su foto
         await self.refrescar()
 
     def contenido(self):
@@ -484,7 +618,7 @@ class Ritmo(discord.Client):
                 embed, archivo = self.contenido()
                 try:
                     await self.get_partial_messageable(ids["canal"]).get_partial_message(ids["mensaje"]).edit(
-                        embed=embed, attachments=[archivo])
+                        embed=embed, attachments=[archivo], view=Tablero())
                 except discord.HTTPException as e:
                     log.warning("No pude actualizar el calendario (¿lo borraron? usa /calendario): %s", e)
 
@@ -492,17 +626,17 @@ class Ritmo(discord.Client):
         if mensaje.author.bot or self.user not in mensaje.mentions or not os.environ.get("OPENROUTER_API_KEY"):
             return
         async with mensaje.channel.typing():
-            texto, vista = await self.responder(mensaje.clean_content, mensaje.author, mensaje.channel.id)
-        enviado = await mensaje.reply(texto, **({"view": vista} if vista else {}))
-        if vista:
-            vista.mensaje = enviado
+            texto, extra = await self.responder(mensaje.clean_content, mensaje.author, mensaje.channel.id)
+        enviado = await mensaje.reply(texto, **extra)
+        if "view" in extra:
+            extra["view"].mensaje = enviado
 
     async def responder(self, texto, autor, canal=0):
-        """Devuelve (respuesta, botones o None) y recuerda el intercambio en ese canal."""
-        respuesta, vista = await self.atender(texto, autor, list(self.charla[canal]))
+        """Devuelve (respuesta, botones o imagen) y recuerda el intercambio en ese canal."""
+        respuesta, extra = await self.atender(texto, autor, list(self.charla[canal]))
         self.charla[canal] += [{"role": "user", "content": f"{autor.display_name}: {texto[:1000]}"},
                                {"role": "assistant", "content": respuesta}]
-        return respuesta, vista
+        return respuesta, extra
 
     async def atender(self, texto, autor, previos):
         ref = ahora()
@@ -511,7 +645,10 @@ class Ritmo(discord.Client):
             datos = await interpretar(texto, ref, autor.display_name, agenda, previos)
             accion = datos["accion"]
             if accion == "consultar":
-                return self.consultar(datos, autor, ref), None
+                return recortar(lineas(self.filtrar(datos, autor, ref))) or NADA, {}
+            if accion == "calendario":
+                imagen = await self.imagen(self.filtrar(datos, autor, ref))
+                return ("Aquí está el calendario.", {"file": imagen}) if imagen else (NADA, {})
             if accion in ("marcar", "desmarcar"):
                 marcas = validar_marcas(datos, ref) if accion == "marcar" else propias(self.con, autor.id, datos, ref)
                 filas = [(autor.id, autor.display_name, *m) for m in marcas]
@@ -519,15 +656,34 @@ class Ritmo(discord.Client):
                 destino = {h: a for _, h, a in marcas}
                 if any(destino.get(f[3], f[4]) != f[4] for f in proximas(self.con, ref, usuario_id=autor.id)):
                     titulo = "Ya estabas en otro arcade a esa hora: esto lo reemplaza. " + titulo
-                return f"{titulo}\n{recortar(lineas(filas))}", Confirmar(autor.id, accion, marcas)
-            return (datos["texto"] or "¿Qué juego, qué día y a qué hora?")[:1900], None
+                return f"{titulo}\n{recortar(lineas(filas))}", {"view": Confirmar(autor.id, accion, marcas)}
+            return (datos["texto"] or "¿Qué juego, qué día y a qué hora?")[:1900], {}
         except Rechazo as e:
-            return str(e), None
+            return str(e), {}
         except FALLAS_IA as e:
             log.warning("Falló el asistente: %r", e)
-            return "No pude interpretar eso ahora. El botón **Marcar horas** del calendario sigue funcionando.", None
+            return "No pude interpretar eso ahora. El botón **Marcar horas** del calendario sigue funcionando.", {}
 
-    def consultar(self, datos, autor, ref):
+    async def imagen(self, filas):
+        """Calendario con nombres y avatares, o None si no hay nada que mostrar."""
+        if not filas:
+            return None
+
+        async def avatar(uid):
+            try:
+                usuario = await self.fetch_user(uid)
+                datos = await usuario.display_avatar.replace(size=128, static_format="png").read()
+                self.avatares[uid] = Image.open(io.BytesIO(datos)).convert("RGB")
+            except (discord.DiscordException, OSError) as e:
+                log.warning("Sin avatar para %s: %s", uid, e)  # se dibuja la inicial
+
+        await asyncio.gather(*(avatar(u) for u in {f[0] for f in filas} - self.avatares.keys()))
+        dias = sorted({f[3][:10] for f in filas})
+        titulo = " al ".join(nombre_dia(date.fromisoformat(d)) for d in dict.fromkeys((dias[0], dias[-1])))
+        png = await asyncio.to_thread(dibujar_agenda, filas, self.avatares, titulo.capitalize())
+        return discord.File(png, "calendario.png")
+
+    def filtrar(self, datos, autor, ref):
         desde = max(date.fromisoformat(datos["desde"]), ref.date()) if datos["desde"] else ref.date()
         hasta = date.fromisoformat(datos["hasta"]) if datos["hasta"] else (
             desde if datos["desde"] else desde + timedelta(days=DIAS_MAX))
@@ -535,8 +691,7 @@ class Ritmo(discord.Client):
         yo = persona is not None and simple(persona) == "yo"
         filas = buscar(self.con, desde, hasta, datos["juego"], None if yo else persona, autor.id if yo else None,
                        datos["arcade"])
-        filas = [f for f in filas if f[3] >= clave_hora(ref.date(), ref.hour)]
-        return recortar(lineas(filas)) or "No hay nada marcado con esos datos. ¿Partes tú?"
+        return [f for f in filas if f[3] >= clave_hora(ref.date(), ref.hour)]
 
 
 class Tablero(ui.View):
@@ -554,6 +709,12 @@ class Tablero(ui.View):
     async def mias(self, inter, _):
         vista = Mias(inter.client.con, inter.user)
         await inter.response.send_message(vista.texto(), view=vista, ephemeral=True)
+
+    @ui.button(label="Ver calendario", custom_id="ritmo:ver")
+    async def ver(self, inter, _):
+        await inter.response.defer(ephemeral=True, thinking=True)
+        imagen = await inter.client.imagen(proximas(inter.client.con, ahora()))
+        await inter.followup.send(**({"file": imagen} if imagen else {"content": NADA}), ephemeral=True)
 
 
 class Panel(ui.View):

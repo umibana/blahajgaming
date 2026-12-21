@@ -138,7 +138,8 @@ async def flujo():
 
     base = {"marcas": [], "desde": None, "hasta": None, "juego": None, "arcade": None, "persona": None, "texto": None}
     bot.interpretar = AsyncMock(return_value={**base, "accion": "marcar", "marcas": [m("2026-12-26", 17)]})
-    texto, vista = await c.responder("voy", vale)
+    texto, extra = await c.responder("voy", vale)
+    vista = extra["view"]
     assert "maimai en Arcade Uno" in texto and not bot.buscar(con, SAB, SAB, "maimai")  # falta confirmar
     assert not await vista.interaction_check(inter(c, 1, "Nico"))
     i = inter(c, 2, "Vale")
@@ -150,14 +151,21 @@ async def flujo():
     texto, _ = await c.responder("¿cuándo voy?", vale)
     assert "maimai" in texto and "PIU" not in texto
     bot.interpretar.return_value = {**base, "accion": "desmarcar", "marcas": [m("2026-12-26", 17, "piu")]}
-    assert await c.responder("borra a Nico", vale) == ("No tienes esas horas marcadas.", None)
+    assert await c.responder("borra a Nico", vale) == ("No tienes esas horas marcadas.", {})
     bot.interpretar.return_value = {**base, "accion": "desmarcar", "marcas": [m("2026-12-26", 17)]}
-    _, vista = await c.responder("ya no voy", vale)
+    _, extra = await c.responder("ya no voy", vale)
+    vista = extra["view"]
     await vista.si.callback(inter(c, 2, "Vale"))
     assert [f[1] for f in bot.buscar(con, SAB, SAB)] == ["Nico"]
+    # Pide la imagen: sin avatar disponible usa la inicial, y respeta los filtros
+    c.fetch_user = AsyncMock(side_effect=bot.discord.DiscordException("sin red"))
+    bot.interpretar.return_value = {**base, "accion": "calendario"}
+    assert (await c.responder("muéstrame el calendario", vale))[1]["file"].filename == "calendario.png"
+    bot.interpretar.return_value = {**base, "accion": "calendario", "persona": "nadie"}
+    assert await c.responder("calendario de nadie", vale) == (bot.NADA, {})
     # Conversa y recuerda el hilo, separado por canal
     bot.interpretar.return_value = {**base, "accion": "conversar", "texto": "Prueba con barra."}
-    assert await c.responder("¿cómo mejoro en DDR?", vale, 7) == ("Prueba con barra.", None)
+    assert await c.responder("¿cómo mejoro en DDR?", vale, 7) == ("Prueba con barra.", {})
     await c.responder("¿y en PIU?", vale, 7)
     previos = bot.interpretar.call_args.args[-1]
     assert [p["content"] for p in previos] == ["Vale: ¿cómo mejoro en DDR?", "Prueba con barra."]
@@ -180,6 +188,15 @@ def muestra(ruta):
     for nombre, juego, arcade, dia, horas in ejemplo:
         bot.marcar(con, sum(map(ord, nombre)), nombre,
                    [(juego, H(REF.date() + timedelta(days=dia), h), arcade) for h in horas])
+    foto = bot.Image.linear_gradient("L").convert("RGB")
+    bot.marcar(con, 50, "🦈 Blåhaj ツ", [("maimai", H(SAB, 17), A)])
+    assert bot.dibujable("🦈") == "?"
+    filas = bot.proximas(con, REF)
+    agenda = bot.dibujar_agenda(filas, {50: foto}, "Lunes 21/12 al domingo 27/12").read()
+    muchas = [(n, f"Persona {n}", "ddr", H(MAR, 10 + n % 12), f"L{n}") for n in range(40)]
+    assert bot.dibujar_agenda(muchas, {}, "x").read()[:4] == agenda[:4] == b"\x89PNG"
+    if ruta:
+        bot.Path(ruta).with_name("agenda-ejemplo.png").write_bytes(agenda)
     png = bot.dibujar(bot.proximas(con, REF), REF).read()
     assert png[:4] == b"\x89PNG"
     if ruta:
