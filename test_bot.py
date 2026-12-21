@@ -1,11 +1,15 @@
 """Ejecutar con: python test_bot.py. No usa Discord ni OpenRouter reales."""
 import asyncio
+import base64
+import io
 import os
 import sys
 import tempfile
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
+
+from PIL import Image, ImageDraw
 
 import bot
 
@@ -171,6 +175,13 @@ async def flujo():
     bot.interpretar.return_value = {**base, "accion": "buscar"}
     assert (await c.responder("¿qué salió?", vale))[0] == "Salió ayer.\n-# Fuentes: [Nota  1](<https://a.cl/x>)"
     assert bot.openrouter.call_args.kwargs["tools"][0]["type"] == "openrouter:web_search"
+    # Un rango pedido muestra solo esos días; al revés no revienta
+    bot.interpretar.return_value = {**base, "accion": "calendario", "desde": "2026-12-26"}
+    assert "file" in (await c.responder("calendario del sábado", vale))[1]
+    bot.interpretar.return_value = {**base, "accion": "calendario", "desde": "2026-12-26", "hasta": "2026-12-22"}
+    assert await c.responder("raro", vale) == (bot.NADA, {})
+    embed, archivo = await c.contenido()
+    assert archivo.filename == "calendario.png" and "PIU" in embed.description
     # Conversa y recuerda el hilo, separado por canal
     bot.interpretar.return_value = {**base, "accion": "conversar", "texto": "Prueba con barra."}
     assert await c.responder("¿cómo mejoro en DDR?", vale, 7) == ("Prueba con barra.", {})
@@ -185,28 +196,42 @@ async def flujo():
     assert "Beta, Calle 2" in bot.instrucciones(REF, "Vale", "")
 
 
-def muestra(ruta):
-    """Calendario de ejemplo para revisar el diseño a ojo."""
+def foto(n):
+    """Foto de perfil inventada, en el mismo formato que entrega Discord."""
+    fondo, piel = [("#ff9a3c", "#5b2a86"), ("#3ec6a8", "#ffe08a"), ("#4a6cf7", "#ffb3c7"), ("#e8436f", "#fff3d6")][n % 4]
+    img = Image.new("RGB", (128, 128), fondo)
+    d = ImageDraw.Draw(img)
+    d.ellipse((30, 26, 98, 94), fill=piel)
+    d.ellipse((8, 92, 120, 200), fill=piel)
+    d.ellipse((46, 52, 56, 62), fill="#17121c")
+    d.ellipse((72, 52, 82, 62), fill="#17121c")
+    b = io.BytesIO()
+    img.save(b, "PNG")
+    return base64.b64encode(b.getvalue()).decode()
+
+
+def dibujo(ruta):
     con = bot.abrir(":memory:")
-    ejemplo = [("Nico", "ddr", A, 1, (19, 20)), ("Vale", "ddr", A, 1, (19, 20)), ("Seba", "beatmania", B, 2, (18, 19)),
-               ("Cami", "chunithm", A, 5, (15, 16, 17)), ("Nico", "maimai", A, 5, (16, 17)),
-               ("Vale", "maimai", A, 5, (17, 18)), ("Seba", "sdvx", B, 5, (17,)), ("Tomi", "sdvx", B, 6, (14, 15)),
-               ("Un nombre larguísimo", "piu", A, 4, (12,)), ("Tomi", "ddr", B, 0, (20,)), ("Cami", "sdvx", B, 1, (20,)),
-               ("P1", "ddr", A, 6, (19,)), ("P2", "ddr", B, 6, (19,)), ("P3", "piu", A, 6, (19,)), ("P4", "sdvx", B, 6, (19,))]
+    ejemplo = [("Tomi", "ddr", B, 0, (19, 20)), ("Fran", "ddr", B, 0, (19, 20)), ("Nico", "maimai", A, 1, (17, 18)),
+               ("Vale", "maimai", A, 1, (17, 18)), ("Pau", "maimai", A, 1, (18,)), ("Cami", "sdvx", B, 1, (20, 21)),
+               ("Seba", "chunithm", A, 3, (18, 19)), ("Un nombre larguísimo", "chunithm", A, 3, (18, 19)),
+               ("Pau", "beatmania", B, 3, (15, 16)), ("Nico", "maimai", A, 5, (15, 16, 17)),
+               ("🦈 Blåhaj ツ", "maimai", A, 5, (15, 16, 17)), ("Cami", "maimai", A, 5, (16, 17)),
+               ("Seba", "maimai", A, 5, (15, 17)), ("Pau", "maimai", A, 5, (16,)), ("Tomi", "ddr", B, 5, (16, 17)),
+               ("Fran", "ddr", B, 5, (16, 17)), ("Cami", "sdvx", B, 5, (19, 20)), ("Vale", "chunithm", A, 6, (17,)),
+               ("Tomi", "piu", A, 6, (18, 19)), ("Fran", "piu", A, 6, (18, 19)), ("Nico", "ddr", A, 9, (18,))]
+    ids = {n: i for i, n in enumerate(dict.fromkeys(e[0] for e in ejemplo))}
     for nombre, juego, arcade, dia, horas in ejemplo:
-        bot.marcar(con, sum(map(ord, nombre)), nombre,
-                   [(juego, H(REF.date() + timedelta(days=dia), h), arcade) for h in horas])
-    foto = bot.Image.linear_gradient("L").convert("RGB")
-    bot.marcar(con, 50, "🦈 Blåhaj ツ", [("maimai", H(SAB, 17), A)])
-    assert bot.dibujable("🦈") == "?"
+        bot.marcar(con, ids[nombre], nombre, [(juego, H(REF.date() + timedelta(days=dia), h), arcade) for h in horas])
     filas = bot.proximas(con, REF)
-    agenda = bot.dibujar_agenda(filas, {50: foto}, "Lunes 21/12 al domingo 27/12").read()
-    muchas = [(n, f"Persona {n}", "ddr", H(MAR, 10 + n % 12), f"L{n}") for n in range(40)]
-    assert bot.dibujar_agenda(muchas, {}, "x").read()[:4] == agenda[:4] == b"\x89PNG"
-    if ruta:
-        bot.Path(ruta).with_name("agenda-ejemplo.png").write_bytes(agenda)
-    png = bot.dibujar(bot.proximas(con, REF), REF).read()
-    assert png[:4] == b"\x89PNG"
+    [junta] = [s for s in bot.sesiones(filas)[SAB] if s[2] == "maimai"]
+    assert junta[:2] == (15, 18) and len(junta[4]) == 5 and junta[4][0][2] == [15, 16, 17]
+    assert bot.dibujable("🦈") == "?" and bot.dibujable("a\x00<b>") == "a<b>"
+    assert bot.titulo_semana(bot.semana(date(2026, 12, 28))) == "28 de diciembre al 3 de enero"
+    png = bot.dibujar(filas, REF, {i: foto(i) for i in ids.values() if i != 2}, bot.semana(REF.date())).read()
+    muchas = [(n, f"<P&{n}>", j, H(MAR, 12), A) for n in range(20) for j in bot.JUEGOS]
+    for casos in (muchas, [], [(1, "x", "ddr", H(MAR, 23), A)]):
+        assert bot.dibujar(casos, REF, {}, bot.semana(REF.date())).read()[:4] == png[:4] == b"\x89PNG"
     if ruta:
         bot.Path(ruta).write_bytes(png)
 
@@ -218,5 +243,5 @@ entorno()
 datos()
 validacion()
 asyncio.run(flujo())
-muestra(sys.argv[1] if len(sys.argv) > 1 else None)
+dibujo(sys.argv[1] if len(sys.argv) > 1 else None)
 print("ok")
