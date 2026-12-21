@@ -1,8 +1,21 @@
 [
-
+  {
+    "arcade": "Phoenix 2 Providencia",
+    "ubicacion": "Av Francisco Bilbao 2586,Santiago",
+    "juegos": ["piu"],
+    "horario":{
+      "L": "12pm-9pm",
+      "M": "12pm-9pm",
+      "X": "12pm-9pm",
+      "J": "12pm-9pm",
+      "V": "12pm-9pm",
+      "S": "12pm-9pm",
+      "D": "12pm-9pm"
+    }
+  },
   {
     "arcade": "Orphen Rythm center",
-    "ubicacion": "Carmen 557",
+    "ubicacion": "Carmen 557, Santiago",
     "juegos": ["ongeki","chunithm","beatmania","sdvx"],
     "horario":{
       "V": "5pm-10pm",
@@ -11,7 +24,7 @@
   },
   {
     "arcade": "Kaneda Games",
-    "ubicacion": "11151 Los Mimbres",
+    "ubicacion": "11151 Los Mimbres, Santiago",
     "juegos": ["piu","ddr"],
     "horario":{
       "L": "10am-8pm",
@@ -25,7 +38,7 @@
   },
   {
     "arcade": "Happy Time",
-    "ubicacion": "Huérfanos 1117",
+    "ubicacion": "Huérfanos 1117, Santiago",
     "juegos": ["maimai"],
     "horario": {
       "L": "10am-8pm",
