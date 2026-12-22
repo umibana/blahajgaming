@@ -157,6 +157,43 @@ async def scores():
         assert canal.send.await_count == 2
 
 
+async def scores_sdvx():
+    def s(i, chart, puntos):
+        return {"scoreID": i, "songID": "s", "chartID": chart, "scoreData": {"score": puntos, "grade": "S", "lamp": "CLEAR"}}
+    recientes, envios, caido = [s("viejo", "c18", 9_900_000)], [], [False]
+    charts = [{"chartID": c, "difficulty": d, "level": n, "data": {}} for c, d, n in (("c18", "MXM", "18.5"), ("c20", "???", "20"))]
+    pbs = {"c18": 9_700_000, "c20": 9_500_000}
+
+    def pedir(url, datos=None):
+        if datos:
+            if caido[0]:
+                raise OSError("sin red")
+            return envios.append(datos)
+        if "/pbs/" in url:
+            return {"body": {"pb": {"scoreData": {"score": pbs[url.rsplit("/", 1)[1]]}}}}
+        return {"body": {"scores": list(recientes), "songs": [{"id": "s", "title": "T", "artist": "A"}], "charts": charts}}
+
+    con = bot.abrir(":memory:")
+    c = bot.Ritmo(con)
+    with patch.multiple(bot.sdvx, pedir=pedir, id_sdvxin=lambda _: None), \
+            patch.dict(os.environ, SDVX_WEBHOOK="x", SDVX_USUARIOS="ana:7, beto"):
+        assert bot.sdvx.usuarios() == {"ana": "7", "beto": ""}
+        os.environ["SDVX_USUARIOS"] = "ana:7"
+        await c.scores_sdvx.coro(c)
+        assert not envios  # la primera vez no publica el historial
+        # récord, bajo el mínimo del nivel, no es récord, y récord en una dificultad desconocida
+        recientes[:0] = [s("d", "c20", 9_500_000), s("c", "c18", 9_650_000), s("b", "c18", 9_590_000), s("a", "c18", 9_700_000)]
+        caido[0] = True
+        await c.scores_sdvx.coro(c)  # falla el envío: no se pierde
+        caido[0] = False
+        c = bot.Ritmo(con)  # tras reiniciar no se pierde ni repite
+        for _ in range(3):
+            await c.scores_sdvx.coro(c)
+    assert len(envios) == 1 and envios[0]["content"] == "<@7> hizo 2 récords en SDVX"
+    assert [e["footer"]["text"] for e in envios[0]["embeds"]] == ["SDVX · MXM 18.5", "SDVX · ??? 20"]
+    assert envios[0]["embeds"][0]["description"] == "**9.700.000** S\nCLEAR"
+
+
 def inter(cliente, uid, nombre):
     return NS(client=cliente, user=NS(id=uid, display_name=nombre), response=AsyncMock(), message=NS(content="x"))
 
@@ -302,6 +339,7 @@ def dibujo(ruta):
 
 
 os.environ.pop("OPENROUTER_API_KEY", None)
+os.environ.pop("SDVX_WEBHOOK", None)
 os.environ["ADMIN_ID"] = "99"
 config()
 entorno()
@@ -309,6 +347,7 @@ datos()
 validacion()
 ultimo_arcade()
 asyncio.run(scores())
+asyncio.run(scores_sdvx())
 asyncio.run(flujo())
 dibujo(sys.argv[1] if len(sys.argv) > 1 else None)
 print("ok")

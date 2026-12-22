@@ -23,6 +23,7 @@ from discord.ext import tasks
 from PIL import ImageFont
 
 import aqua
+import sdvx
 
 AQUI = Path(__file__).parent
 
@@ -602,6 +603,8 @@ class Ritmo(discord.Client):
             ajustar(self.con, comandos=comandos)
         self.medianoche.start()
         self.scores.start()
+        if os.environ.get("SDVX_WEBHOOK") and sdvx.usuarios():
+            self.scores_sdvx.start()
 
     async def on_ready(self):
         log.info("Conectado como %s", self.user)
@@ -628,6 +631,13 @@ class Ritmo(discord.Client):
                     await self.revisar(uid, juego, username, canal, ultima, fechas[juego])
             except (*FALLAS_IA, discord.DiscordException) as e:  # se reintenta en la próxima vuelta
                 log.warning("No pude revisar los scores de %s: %r", username, e)
+
+    @tasks.loop(seconds=30)
+    async def scores_sdvx(self):
+        antes = ajustes(self.con).get("sdvx_vistos", "{}")
+        vistos = json.dumps(await asyncio.to_thread(sdvx.revisar_todos, json.loads(antes)))
+        if vistos != antes:
+            ajustar(self.con, sdvx_vistos=vistos)
 
     @scores.before_loop
     async def esperar_conexion(self):
