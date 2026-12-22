@@ -616,7 +616,7 @@ class Ritmo(discord.Client):
         aqua.canciones.clear()
         await self.refrescar()
 
-    @tasks.loop(minutes=1)
+    @tasks.loop(minutes=5)
     async def scores(self):
         cuentas = defaultdict(list)
         for uid, juego, username, canal, ultima in self.con.execute("SELECT * FROM aqua").fetchall():
