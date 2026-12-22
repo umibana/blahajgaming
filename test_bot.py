@@ -125,6 +125,11 @@ async def scores():
     assert a.url != b.url
     assert b.title == "Canción 99999" and "FULL COMBO" in b.description
     assert "anterior" not in bot.aqua.tarjeta("mai2", "x", vieja, 32909, musica).description
+    lista = {"1": {"name": "De AquaDX"}}
+    bot.aqua.completar(lista, [{"id": i, "title": "De SEGA", "image": "x.jpg", "lev_bas": "2", "lev_adv": "6", "lev_exp": "9+",
+                                "lev_mas": "12+", "lev_ult": ""} for i in ("1", "3066")])
+    t = bot.aqua.tarjeta("chu3", "x", {"musicId": 3066, "level": 3, "achievement": 991888}, None, lista)
+    assert lista["1"]["name"] == "De AquaDX" and t.title == "De SEGA" and t.footer.text == "CHUNITHM · MASTER 12+"
     assert bot.aqua.puntaje("chu3", 1007500) == "1.007.500"
 
     bot.ESPERA = 0
