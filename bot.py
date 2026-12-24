@@ -109,6 +109,19 @@ def es_admin(usuario_id):
     return str(usuario_id) == os.environ.get("ADMIN_ID", "").strip()
 
 
+def permitido(servidor_id, usuario_id):
+    """El bot solo atiende en SERVIDOR_ID; el admin puede usarlo en cualquier parte, también por mensaje directo."""
+    return es_admin(usuario_id) or (
+        servidor_id is not None and str(servidor_id) == os.environ.get("SERVIDOR_ID", "").strip())
+
+
+async def revisar_permiso(inter):
+    if permitido(inter.guild_id, inter.user.id):
+        return True
+    await inter.response.send_message("Este bot solo funciona en su servidor.", ephemeral=True)
+    return False
+
+
 # ---------- Datos ----------
 
 def abrir(ruta):
@@ -687,12 +700,17 @@ def propias(con, usuario_id, datos, ref):
 
 # ---------- Discord ----------
 
+class Comandos(app_commands.CommandTree):
+    async def interaction_check(self, inter):
+        return await revisar_permiso(inter)
+
+
 class Ritmo(discord.Client):
     def __init__(self, con):
         # Sin intents privilegiados: Discord entrega el texto solo cuando mencionan al bot.
         super().__init__(intents=discord.Intents.default(), allowed_mentions=discord.AllowedMentions.none())
         self.con = con
-        self.tree = app_commands.CommandTree(self)
+        self.tree = Comandos(self)
         for comando in (calendario, aquadx, notas, notas_servidor, recordar_cmd, recordatorios):
             self.tree.add_command(comando)
         self.vistas = {}  # {(usuario_id, juego): última fecha de AquaDX ya revisada}
@@ -823,6 +841,8 @@ class Ritmo(discord.Client):
     async def on_message(self, mensaje):
         if mensaje.author.bot or self.user not in mensaje.mentions or not os.environ.get("OPENROUTER_API_KEY"):
             return
+        if not permitido(mensaje.guild and mensaje.guild.id, mensaje.author.id):
+            return  # en silencio: fuera del servidor no se gasta IA
         async with mensaje.channel.typing():
             texto, extra = await self.responder(mensaje.clean_content, mensaje.author, mensaje.channel.id)
         enviado = await mensaje.reply(texto, **extra)
@@ -899,6 +919,9 @@ class Ritmo(discord.Client):
 class Tablero(ui.View):
     def __init__(self):
         super().__init__(timeout=None)
+
+    async def interaction_check(self, inter):
+        return await revisar_permiso(inter)
 
     @ui.button(label="Marcar horas", style=discord.ButtonStyle.primary, custom_id="ritmo:marcar")
     async def abrir_ficha(self, inter, _):
@@ -1121,6 +1144,8 @@ class Notas(ui.View):
         self.ultima = inter
 
     async def interaction_check(self, inter):
+        if not await revisar_permiso(inter):
+            return False
         if self.servidor or inter.user.id == self.usuario.id:
             return True
         await inter.response.send_message("Estas notas son de otra persona. Usa `/notas` para ver las tuyas.", ephemeral=True)

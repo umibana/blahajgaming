@@ -196,7 +196,7 @@ async def scores_sdvx():
 
 
 def inter(cliente, uid, nombre):
-    return NS(client=cliente, user=NS(id=uid, display_name=nombre), response=AsyncMock(), message=NS(content="x"))
+    return NS(client=cliente, guild_id=50, user=NS(id=uid, display_name=nombre), response=AsyncMock(), message=NS(content="x"))
 
 
 async def flujo():
@@ -303,6 +303,34 @@ async def flujo():
         bot.interpretar.return_value = roto
         assert "No pude interpretar" in (await c.responder("?", vale))[0]
     assert "Beta, Calle 2" in bot.instrucciones(REF, "Vale", "")
+
+
+async def acceso():
+    assert bot.permitido(50, 1) and bot.permitido(60, 99) and bot.permitido(None, 99)
+    assert not bot.permitido(60, 1) and not bot.permitido(None, 1)
+    with patch.dict(os.environ, SERVIDOR_ID="", ADMIN_ID=""):  # sin configurar no queda abierto
+        assert not bot.permitido(None, 1) and not bot.permitido(50, 1)
+    c = bot.Ritmo(bot.abrir(":memory:"))
+    yo = NS(id=7)
+    c._connection.user = yo
+    c.responder = AsyncMock(return_value=("hola", {}))
+
+    class Escribiendo:
+        __aenter__ = __aexit__ = AsyncMock(return_value=None)
+
+    async def escribir(servidor, uid):
+        c.responder.reset_mock()
+        await c.on_message(NS(author=NS(id=uid, bot=False), mentions=[yo], guild=servidor and NS(id=servidor), clean_content="x",
+                              channel=NS(id=5, typing=Escribiendo), reply=AsyncMock()))
+        return c.responder.await_count
+    with patch.dict(os.environ, OPENROUTER_API_KEY="x"):
+        assert [await escribir(*caso) for caso in ((50, 1), (60, 1), (None, 1), (60, 99), (None, 99))] == [1, 0, 0, 1, 1]
+    for revisa in (c.tree.interaction_check, bot.Tablero().interaction_check):  # comandos y botones del calendario
+        i = inter(c, 1, "Nico")
+        assert await revisa(i)
+        i.guild_id = 60
+        assert not await revisa(i)
+        i.response.send_message.assert_awaited_once()
 
 
 async def notas():
@@ -454,6 +482,7 @@ def dibujo(ruta):
 os.environ.pop("OPENROUTER_API_KEY", None)
 os.environ.pop("SDVX_WEBHOOK", None)
 os.environ["ADMIN_ID"] = "99"
+os.environ["SERVIDOR_ID"] = "50"
 config()
 entorno()
 datos()
@@ -463,6 +492,7 @@ asyncio.run(scores())
 asyncio.run(scores_sdvx())
 asyncio.run(flujo())
 asyncio.run(notas())
+asyncio.run(acceso())
 asyncio.run(recordatorios())
 dibujo(sys.argv[1] if len(sys.argv) > 1 else None)
 print("ok")

@@ -43,6 +43,10 @@ Se editan en `arcades.json`; después hay que reiniciar el bot. Si hay un error,
 
 Pon tu ID de Discord en `ADMIN_ID`, dentro de `.env`. En Discord: Ajustes > Avanzado > Modo desarrollador, y luego clic derecho en tu nombre > Copiar ID de usuario. Tus paneles **Marcar horas** y **Mis horas** tendrán un menú extra para elegir a cualquier persona y editar o borrar sus horas.
 
+## Servidor permitido
+
+Pon el ID de tu servidor en `SERVIDOR_ID`, dentro de `.env` (clic derecho en el servidor > Copiar ID del servidor). Fuera de ahí, el bot ignora las menciones y rechaza comandos y botones, salvo los del admin. Si queda vacío, solo le responde al admin.
+
 ## Crear el bot en Discord
 
 1. En <https://discord.com/developers/applications>, crea una aplicación. En **Bot**, genera el token. No hace falta activar intents privilegiados.
@@ -53,7 +57,7 @@ Pon tu ID de Discord en `ADMIN_ID`, dentro de `.env`. En Discord: Ajustes > Avan
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # en Ubuntu: sudo apt install python3-venv
-cp .env.example .env    # completa el token y ADMIN_ID; la clave de OpenRouter es opcional
+cp .env.example .env    # completa el token, ADMIN_ID y SERVIDOR_ID; la clave de OpenRouter es opcional
 .venv/bin/python test_bot.py
 .venv/bin/python bot.py
 ```
