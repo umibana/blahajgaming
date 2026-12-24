@@ -15,6 +15,7 @@ import bot
 
 REF = datetime(2026, 12, 21, 17, 50)
 bot.ahora = lambda: REF
+bot.momento = lambda: REF.replace(tzinfo=bot.TZ)
 MAR, MIE, SAB = date(2026, 12, 22), date(2026, 12, 23), date(2026, 12, 26)
 H = bot.clave_hora
 A, B = "Arcade Uno", "Beta"
@@ -205,7 +206,7 @@ async def flujo():
     nico, vale, jefe = (NS(id=i, display_name=n) for i, n in ((1, "Nico"), (2, "Vale"), (99, "Jefe")))
     assert bot.Tablero().is_persistent()
     c.tree.sync = AsyncMock()
-    c.medianoche.start = c.scores.start = lambda: None
+    c.medianoche.start = c.scores.start = c.avisar.start = lambda: None
     await c.setup_hook()
     await c.setup_hook()
     c.tree.sync.assert_awaited_once()  # el segundo arranque no vuelve a registrar los comandos
@@ -292,10 +293,122 @@ async def flujo():
     assert [p["content"] for p in previos] == ["Vale: ¿cómo mejoro en DDR?", "Prueba con barra."]
     await c.responder("hola", vale, 8)
     assert bot.interpretar.call_args.args[-1] == []
+    # Recordatorio pedido en lenguaje natural: se guarda con el canal de la conversación
+    bot.interpretar.return_value = {**base, "accion": "recordar", "cuando": "10 días", "texto": "pagar"}
+    assert "Te lo recuerdo aquí" in (await c.responder("recuérdame en 10 días pagar", vale, 7))[0]
+    assert con.execute("SELECT usuario_id, canal, texto FROM recordatorios").fetchall() == [(2, 7, "pagar")]
+    bot.interpretar.return_value = {**base, "accion": "recordar", "cuando": None, "texto": "pagar"}
+    assert "No entendí cuándo" in (await c.responder("recuérdame pagar", vale, 7))[0]
     for roto in ({}, {**base, "accion": "marcar", "marcas": [m("mañana", 17)]}, []):
         bot.interpretar.return_value = roto
         assert "No pude interpretar" in (await c.responder("?", vale))[0]
     assert "Beta, Calle 2" in bot.instrucciones(REF, "Vale", "")
+
+
+async def notas():
+    con = bot.abrir(":memory:")
+    c = bot.Ritmo(con)
+    nico = NS(id=1, display_name="Nico")
+    for n in range(45):
+        bot.agregar_nota(con, 0, 1, "Nico", f"nota {n}")
+    bot.agregar_nota(con, 0, 1, "Nico", "   ")  # vacía: no se guarda
+    bot.agregar_nota(con, 0, 2, "Vale", "ajena")
+    vista = bot.Notas(con, nico, 0, "x")
+    assert vista.embed.description.startswith("**1.** nota 44\n**2.** nota 43") and "ajena" not in vista.embed.description
+    assert [len(p) for p in bot.paginas_notas(con, 0, 1)] == [20, 20, 5]
+    assert vista.anterior.disabled and not vista.siguiente.disabled
+    await vista.siguiente.callback(inter(c, 1, "Nico"))
+    assert vista.embed.description.startswith("**21.** nota 24") and vista.sel_borrar.options[0].label == "21. nota 24"
+    assert not await vista.interaction_check(inter(c, 2, "Vale"))  # personal: solo su dueño
+    # Servidor: todos ven y agregan; borra el autor o el admin, y nadie toca otro servidor
+    for uid, nombre in ((1, "Nico"), (2, "Vale")):
+        bot.agregar_nota(con, 50, uid, nombre, "hola")
+    bot.agregar_nota(con, 60, 1, "Nico", "otro servidor")
+    lista = bot.Notas(con, nico, 50, "x")
+    assert lista.embed.description == "**1.** hola · agregado por **Vale**\n**2.** hola · agregado por **Nico**"
+    assert await lista.interaction_check(inter(c, 2, "Vale"))
+    lista.sel_borrar._values = [o.value for o in lista.sel_borrar.options]
+    i = inter(c, 2, "Vale")
+    i.followup = AsyncMock()
+    await lista.sel_borrar.callback(i)
+    i.followup.send.assert_awaited_once()
+    [[(de_nico, *_)]] = bot.paginas_notas(con, 50, 2)
+    assert bot.borrar_notas(con, 60, 99, [de_nico]) == 0 and bot.borrar_notas(con, 50, 99, [de_nico]) == 1
+    personal = bot.paginas_notas(con, 0, 1)[0][0][0]
+    assert bot.borrar_notas(con, 0, 99, [personal]) == 0  # las personales, ni el admin
+    modal = bot.NuevaNota(lista)
+    modal.nota._value = "desde el botón"
+    await modal.on_submit(inter(c, 2, "Vale"))
+    assert "desde el botón · agregado por **Vale**" in lista.embed.description
+    for _ in range(20):  # notas largas: ninguna página supera el máximo de Discord
+        bot.agregar_nota(con, 70, 1, "Nico", "*" * 1000)
+    paginas = bot.paginas_notas(con, 70, 1)
+    assert sum(map(len, paginas)) == 20
+    assert all(len("\n".join(r for *_, r in p)) <= 4096 for p in paginas)
+    i = inter(c, 3, "Pau")
+    await bot.notas.callback(i, "directa")
+    assert i.response.send_message.call_args.kwargs["embed"].description == "**1.** directa"
+
+
+async def recordatorios():
+    ref = bot.momento()
+    for texto, espera in (("5 minutos", "2026-12-21 17:55"), ("en 10 horas", "2026-12-22 03:50"), ("1 día", "2026-12-22 17:50"),
+                          ("10 DIAS", "2026-12-31 17:50"), ("un mes", "2027-01-21 17:50"), ("1h30m", "2026-12-21 19:20"),
+                          ("2 semanas y 1 hora", "2027-01-04 18:50"), ("media hora", "2026-12-21 18:20"),
+                          ("una hora y media", "2026-12-21 19:20"), ("1 año", "2027-12-21 17:50"),
+                          ("2026-12-25T17:00", "2026-12-25 17:00")):
+        assert f"{bot.leer_cuando(texto, ref):%Y-%m-%d %H:%M}" == espera, texto
+    enero = datetime(2027, 1, 31, 12, tzinfo=bot.TZ)
+    assert bot.leer_cuando("1 mes", enero).date() == date(2027, 2, 28)
+    # Chile atrasa el reloj el 4 de abril de 2027: 5 horas son 5 horas reales
+    if bot.TZ.key == "America/Santiago":
+        noche = datetime(2027, 4, 3, 22, tzinfo=bot.TZ)
+        assert bot.leer_cuando("5 horas", noche).timestamp() - noche.timestamp() == 5 * 3600
+    for malo, dice in (("", "No entendí"), ("pronto", "No entendí"), ("5 bananas", "No entendí"), ("5", "No entendí"),
+                       ("0 minutos", "ya pasó"), ("2026-12-20 10:00", "ya pasó"), ("999999 años", "lejos"),
+                       ("999999 semanas", "lejos"), ("20 años", "lejos")):
+        falla(bot.Rechazo, dice, bot.leer_cuando, malo, ref)
+
+    con = bot.abrir(":memory:")
+    c = bot.Ritmo(con)
+    canal = NS(send=AsyncMock())
+    persona = NS(send=AsyncMock())
+    c.get_partial_messageable = lambda _: canal
+    c.fetch_user = AsyncMock(return_value=persona)
+    falla(bot.Rechazo, "¿Qué quieres", bot.recordar, con, 1, 5, "1 día", " ", ref)
+    bot.recordar(con, 1, 5, "10 minutos", "pan", ref)
+    bot.recordar(con, 1, 5, "1 día", "leche", ref)
+    await c.avisar.coro(c)
+    canal.send.assert_not_awaited()  # todavía no es la hora
+    bot.momento = lambda: ref + timedelta(minutes=10)
+    canal.send.side_effect = OSError("sin red")
+    await c.avisar.coro(c)
+    assert len(bot.pendientes(con, 1)) == 2  # falla el envío: no se pierde
+    canal.send.side_effect = None
+    canal.send.reset_mock()
+    for _ in range(2):
+        await c.avisar.coro(c)
+    canal.send.assert_awaited_once()
+    enviado = canal.send.await_args.kwargs
+    assert enviado["content"] == "<@1> Recordatorio: pan"
+    # Menciona de verdad a la persona, y a nadie más aunque el texto lo intente
+    assert c.allowed_mentions.merge(enviado["allowed_mentions"]).to_dict() == {"parse": [], "users": [1]}
+    bot.momento = lambda: ref + timedelta(days=1)
+    canal.send.side_effect = bot.discord.NotFound(NS(status=404, reason="x"), "canal borrado")
+    await c.avisar.coro(c)
+    persona.send.assert_awaited_once()  # canal borrado: por mensaje directo
+    assert not bot.pendientes(con, 1)
+    bot.momento = lambda: ref
+
+    for n in range(bot.RECORDATORIOS_MAX):
+        bot.recordar(con, 1, 5, "1 día", "x" * 1000, ref)
+    falla(bot.Rechazo, "Ya tienes", bot.recordar, con, 1, 5, "1 día", "otro", ref)
+    vista = bot.Recordatorios(con, 1)
+    assert len(vista.embed.description) <= 4096 and len(vista.sel_borrar.options) == 25
+    bot.recordar(con, 2, 5, "1 día", "ajeno", ref)
+    vista.sel_borrar._values = [vista.sel_borrar.options[0].value, str(bot.pendientes(con, 2)[0][0])]
+    await vista.sel_borrar.callback(inter(c, 1, "Nico"))
+    assert len(bot.pendientes(con, 1)) == 24 and len(bot.pendientes(con, 2)) == 1
 
 
 def foto(n):
@@ -349,5 +462,7 @@ ultimo_arcade()
 asyncio.run(scores())
 asyncio.run(scores_sdvx())
 asyncio.run(flujo())
+asyncio.run(notas())
+asyncio.run(recordatorios())
 dibujo(sys.argv[1] if len(sys.argv) > 1 else None)
 print("ok")

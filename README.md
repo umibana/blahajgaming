@@ -12,6 +12,10 @@ Bot de Discord para coordinar idas al arcade. Cada marca es **una persona, un ju
 - **@Ritmo ¿quién va el sábado a maimai?**: responde con lo guardado.
 - **@Ritmo muéstrame el calendario** (o el botón **Ver calendario**): imagen de la semana con las fotos de perfil. Acepta filtros, como «del sábado» o «de maimai».
 - **@Ritmo ¿cómo mejoro en DDR?**: también conversa de cualquier tema y recuerda los últimos mensajes que le escribieron en ese canal. Si hace falta, busca en internet y cita las fuentes (`BUSQUEDA` en `bot.py`; tiene un costo aparte por búsqueda).
+- **/notas**: tus notas, de la más nueva a la más vieja, 20 por página. Se agregan con el botón o con `agregar`, y se borran con el menú. El mensaje lo ven todos en el canal.
+- **/notas-servidor**: igual, pero una sola lista para todo el servidor, con quién agregó cada nota. Cada persona borra las suyas; el admin, cualquiera.
+- **/recordar `cuando` `texto`**: te menciona en ese canal cuando llegue la hora. `cuando` puede ser `5 minutos`, `10 horas`, `10 días`, `1 mes` o `2026-12-25 17:00`. También sirve **@Ritmo recuérdame en 10 días pagar la cuenta**.
+- **/recordatorios**: los que tienes pendientes (hasta 25), con un menú para borrarlos.
 - **/calendario** (requiere «Gestionar servidor»): publica y fija el calendario en ese canal.
 - **/aquadx `usuario`**: publica en ese canal tus récords nuevos de maimai y CHUNITHM en [AquaDX](https://aquadx.net). Revisa cada 5 minutos y no pide contraseña. Sin `usuario`, deja de publicarlos.
 - **Récords de SDVX**: revisa [Kamaitachi](https://kamai.tachi.ac) cada 30 segundos y publica con un webhook los récords buenos (desde 9.400.000 en nivel 20 hasta 9.800.000 en 16 o menos; `minimo` en `sdvx.py`). Los usuarios y el webhook van en `.env`.

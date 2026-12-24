@@ -8,8 +8,9 @@ import os
 import re
 import sqlite3
 import unicodedata
+from calendar import monthrange
 from collections import defaultdict, deque
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from html import escape
 from pathlib import Path
@@ -100,6 +101,10 @@ def leer_arcades(lista):
 ARCADES = leer_arcades(json.loads((AQUI / "arcades.json").read_text(encoding="utf-8")))
 
 
+class Rechazo(Exception):
+    """Pedido que se entendió, pero no se puede cumplir. El mensaje se muestra tal cual."""
+
+
 def es_admin(usuario_id):
     return str(usuario_id) == os.environ.get("ADMIN_ID", "").strip()
 
@@ -119,12 +124,24 @@ def abrir(ruta):
             usuario_id INTEGER, juego TEXT, username TEXT NOT NULL, canal INTEGER NOT NULL,
             ultima TEXT NOT NULL,  -- fecha de la última partida ya revisada, como la entrega AquaDX
             PRIMARY KEY (usuario_id, juego));
+        CREATE TABLE IF NOT EXISTS notas (
+            id INTEGER PRIMARY KEY, servidor INTEGER NOT NULL,  -- 0: nota personal
+            usuario_id INTEGER NOT NULL, nombre TEXT NOT NULL, texto TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS recordatorios (
+            id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL, canal INTEGER NOT NULL,
+            cuando INTEGER NOT NULL,  -- segundos Unix
+            texto TEXT NOT NULL);
     """)
     return con
 
 
 def ahora():
     return datetime.now(TZ).replace(tzinfo=None)
+
+
+def momento():
+    """Como ahora(), pero con zona horaria: los recordatorios deben cruzar bien los cambios de horario."""
+    return datetime.now(TZ)
 
 
 def clave_hora(dia, hora):
@@ -205,6 +222,97 @@ def mejor_hora(filas):
         return None
     clave = min(gente, key=lambda c: (-len(gente[c]), c))
     return (*clave, len(gente[clave])) if len(gente[clave]) > 1 else None
+
+
+# ---------- Notas ----------
+
+POR_PAGINA, NOTA_MAX = 20, 1000
+
+
+def agregar_nota(con, servidor, usuario_id, nombre, texto):
+    """`servidor` 0 es una nota personal."""
+    if texto := (texto or "").strip()[:NOTA_MAX]:
+        with con:
+            con.execute("INSERT INTO notas (servidor, usuario_id, nombre, texto) VALUES (?,?,?,?)",
+                        (servidor, usuario_id, nombre, texto))
+
+
+def borrar_notas(con, servidor, usuario_id, ids):
+    """Cada quien borra lo suyo; el admin, cualquiera del servidor. Devuelve cuántas borró."""
+    todas = bool(servidor) and es_admin(usuario_id)
+    with con:
+        return sum(con.execute("DELETE FROM notas WHERE id=? AND servidor=? AND (? OR usuario_id=?)",
+                               (i, servidor, todas, usuario_id)).rowcount for i in ids)
+
+
+def paginas_notas(con, servidor, usuario_id):
+    """[[(id, texto, renglón)]], de la más nueva a la más vieja. Corta antes de 20 si no cabe en un embed (4096)."""
+    filas = con.execute("SELECT id, nombre, texto FROM notas WHERE servidor=? AND (servidor<>0 OR usuario_id=?) "
+                        "ORDER BY id DESC", (servidor, usuario_id)).fetchall()
+    paginas, usado = [[]], 0
+    for n, (i, nombre, texto) in enumerate(filas, 1):
+        renglon = f"**{n}.** {discord.utils.escape_markdown(texto)}"
+        if servidor:
+            renglon += f" · agregado por **{discord.utils.escape_markdown(nombre)}**"
+        if paginas[-1] and (len(paginas[-1]) == POR_PAGINA or usado + len(renglon) + 1 > 4000):
+            paginas.append([])
+            usado = 0
+        paginas[-1].append((i, texto, renglon[:4000]))
+        usado += len(renglon) + 1
+    return paginas
+
+
+# ---------- Recordatorios ----------
+
+RECORDATORIOS_MAX = 25  # pendientes por persona: es el máximo de opciones de un menú de Discord
+PLAZO = re.compile(r"(\d{1,6}|una?)\s*(?:(minutos?|mins?|m)|(horas?|hrs?|h)|(dias?|d)|(semanas?|sem)|(mes|meses)|(anos?))(?![a-z])")
+
+
+def leer_cuando(texto, ref):
+    """'10 días', '1h30m', 'un mes' o '2026-12-25 17:00' -> fecha con zona horaria. `ref` también la lleva."""
+    try:
+        cuando = datetime.fromisoformat(texto.strip())
+        cuando = cuando.astimezone(TZ) if cuando.tzinfo else cuando.replace(tzinfo=TZ)
+    except ValueError:
+        plano = re.sub(r"\bmedia hora\b|\by media\b", "30 minutos", simple(texto))
+        partes = PLAZO.findall(plano)
+        if not partes or re.sub(r"\b(en|dentro de|y)\b|[\s,]", "", PLAZO.sub(" ", plano)):
+            raise Rechazo("No entendí cuándo. Prueba con `5 minutos`, `10 horas`, `10 días`, `1 mes` "
+                          "o una fecha como `2026-12-25 17:00`.") from None
+        minutos, horas, dias, semanas, meses, anos = (
+            sum(int(p[0]) if p[0].isdigit() else 1 for p in partes if p[i]) for i in range(1, 7))
+        try:
+            ano, mes = divmod(ref.year * 12 + ref.month - 1 + meses + anos * 12, 12)
+            dia = min(ref.day, monthrange(ano, mes + 1)[1])  # 31 de enero + 1 mes = 28 o 29 de febrero
+            cuando = ref.replace(year=ano, month=mes + 1, day=dia) + timedelta(days=dias + semanas * 7)
+            # Las horas se suman en UTC para que un cambio de horario no las altere
+            cuando = (cuando.astimezone(timezone.utc) + timedelta(hours=horas, minutes=minutos)).astimezone(TZ)
+        except (ValueError, OverflowError):
+            raise Rechazo("Eso es demasiado lejos.") from None
+    if cuando <= ref:
+        raise Rechazo("Esa hora ya pasó. ¿Cuándo te lo recuerdo?")
+    if cuando.year > ref.year + 10:
+        raise Rechazo("Eso es demasiado lejos.")
+    return cuando
+
+
+def recordar(con, usuario_id, canal, cuando, texto, ref):
+    """Guarda el recordatorio y devuelve la confirmación."""
+    texto = (texto or "").strip()[:NOTA_MAX]
+    if not texto:
+        raise Rechazo("¿Qué quieres que te recuerde?")
+    segundos = int(leer_cuando(cuando or "", ref).timestamp())
+    if len(pendientes(con, usuario_id)) >= RECORDATORIOS_MAX:
+        raise Rechazo(f"Ya tienes {RECORDATORIOS_MAX} recordatorios pendientes. Borra alguno con `/recordatorios`.")
+    with con:
+        con.execute("INSERT INTO recordatorios (usuario_id, canal, cuando, texto) VALUES (?,?,?,?)",
+                    (usuario_id, canal, segundos, texto))
+    return f"Te lo recuerdo aquí el <t:{segundos}:f> (<t:{segundos}:R>): {texto}\nPara borrarlo: `/recordatorios`."
+
+
+def pendientes(con, usuario_id):
+    return con.execute("SELECT id, cuando, texto FROM recordatorios WHERE usuario_id=? ORDER BY cuando, id",
+                       (usuario_id,)).fetchall()
 
 
 # ---------- Texto ----------
@@ -434,7 +542,7 @@ def esquema():
     arcade = {"anyOf": [{"type": "string", "enum": list(ARCADES)}, {"type": "null"}]}
     marca = objeto(fecha={"type": "string"}, hora={"type": "integer"}, juego=JUEGO, arcade=arcade)
     return objeto(
-        accion={"type": "string", "enum": ["marcar", "desmarcar", "consultar", "calendario", "buscar", "conversar"]},
+        accion={"type": "string", "enum": ["marcar", "desmarcar", "consultar", "calendario", "buscar", "recordar", "conversar"]},
         marcas={"type": "array", "items": marca},
         desde={"type": ["string", "null"]},
         hasta={"type": ["string", "null"]},
@@ -442,6 +550,7 @@ def esquema():
         arcade=arcade,
         persona={"type": ["string", "null"]},
         texto={"type": ["string", "null"]},
+        cuando={"type": ["string", "null"]},
     )
 
 
@@ -460,12 +569,14 @@ accion:
 - consultar: pregunta quién va, cuándo o a qué. Usa los filtros desde, hasta (AAAA-MM-DD), juego, arcade y persona; null si no se menciona. persona es "yo" si pregunta por sí misma.
 - calendario: pide ver, mostrar o generar el calendario, la agenda o una imagen de los planes. El programa envía la imagen. Usa los mismos filtros de consultar.
 - buscar: la respuesta depende de internet o puede haber cambiado (novedades, fechas, precios, eventos, canciones nuevas, versiones), piden buscar algo, o es un dato puntual del que no estás seguro. El programa busca y responde; texto es null.
+- recordar: pide que le recuerdes o le avises algo más adelante. En `texto` va qué recordar, breve y sin el plazo. En `cuando`, el plazo tal como lo dijo si es relativo ("10 días", "1 hora 30 minutos", "1 mes"), con números y solo minutos, horas, días, semanas, meses o años; si da un día o una hora, AAAA-MM-DDTHH:MM (sin hora, 09:00). Si falta qué o cuándo, usa conversar y pregúntalo. Solo puedes recordarle a quien escribe, un recordatorio por mensaje. En las otras acciones, cuando es null.
 - Solo se marca o borra lo de quien escribe. Si pide borrar o anotar a otra persona, usa conversar y explica que cada quien maneja lo suyo.
-- conversar: todo lo demás. Escribe tu respuesta en `texto`; en las otras acciones, texto es null.
+- conversar: todo lo demás. Escribe tu respuesta en `texto`; en las otras acciones, salvo recordar, texto es null.
   - Si quiere ir pero falta el juego, el día o la hora, pregunta eso en una frase.
   - Si es cualquier otra pregunta (juegos, canciones, técnica, los arcades de abajo, cultura general, una broma), respóndela de verdad, con tono cercano, en el idioma de quien escribe y en menos de 1200 caracteres. Puedes usar Markdown de Discord.
   - Si no estás seguro de un dato, usa buscar en vez de inventar.
-  - Nunca digas que anotaste, borraste o cambiaste algo: eso solo pasa con marcar o desmarcar.
+  - Nunca digas que anotaste, borraste o cambiaste algo: eso solo pasa con marcar, desmarcar o recordar.
+  - Para ver o borrar recordatorios se usa /recordatorios. Las notas se ven, agregan y borran con /notas (personales) y /notas-servidor (de todos). Tú no puedes verlas ni cambiarlas: indica el comando.
 Los mensajes anteriores del canal vienen como "Nombre: mensaje". Úsalos para entender continuaciones, como "¿y el domingo?" o "a las 5".
 arcade es null si no lo menciona; no preguntes por él, el programa lo resuelve. Si menciona una comuna, ciudad, dirección o parte del nombre que calza con un solo arcade, usa ese. Las horas son de 0 a 23; elige la que calce con el horario: "a las 6" suele ser 18. Copia la fecha pedida aunque ya haya pasado; el programa la revisa.
 Arcades:
@@ -517,10 +628,6 @@ FALLAS_IA = (aiohttp.ClientError, asyncio.TimeoutError, AttributeError, KeyError
 
 
 NADA = "No hay nada marcado con esos datos. ¿Partes tú?"
-
-
-class Rechazo(Exception):
-    """Pedido que se entendió, pero no se puede cumplir. El mensaje se muestra tal cual."""
 
 
 def elegir_arcade(juego, pedido, dia, hora, ultimo=None):
@@ -586,8 +693,8 @@ class Ritmo(discord.Client):
         super().__init__(intents=discord.Intents.default(), allowed_mentions=discord.AllowedMentions.none())
         self.con = con
         self.tree = app_commands.CommandTree(self)
-        self.tree.add_command(calendario)
-        self.tree.add_command(aquadx)
+        for comando in (calendario, aquadx, notas, notas_servidor, recordar_cmd, recordatorios):
+            self.tree.add_command(comando)
         self.vistas = {}  # {(usuario_id, juego): última fecha de AquaDX ya revisada}
         self.candado, self.pendiente = asyncio.Lock(), False
         # ponytail: memoria corta por canal, se pierde al reiniciar; guardarla en SQLite si hace falta
@@ -603,6 +710,7 @@ class Ritmo(discord.Client):
             ajustar(self.con, comandos=comandos)
         self.medianoche.start()
         self.scores.start()
+        self.avisar.start()
         if os.environ.get("SDVX_WEBHOOK") and sdvx.usuarios():
             self.scores_sdvx.start()
 
@@ -639,6 +747,28 @@ class Ritmo(discord.Client):
         if vistos != antes:
             ajustar(self.con, sdvx_vistos=vistos)
 
+    @tasks.loop(seconds=15)
+    async def avisar(self):
+        """Envía los recordatorios vencidos. Se borran solo después de enviarlos, así un corte no los pierde."""
+        for i, uid, canal, texto in self.con.execute(
+                "SELECT id, usuario_id, canal, texto FROM recordatorios WHERE cuando<=? ORDER BY cuando, id",
+                (int(momento().timestamp()),)).fetchall():
+            aviso = {"content": f"<@{uid}> Recordatorio: {texto}",
+                     "allowed_mentions": discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(uid)])}
+            try:
+                try:
+                    await self.get_partial_messageable(canal).send(**aviso)
+                except (discord.Forbidden, discord.NotFound):  # sin acceso al canal: por mensaje directo
+                    await (await self.fetch_user(uid)).send(**aviso)
+            except (discord.Forbidden, discord.NotFound) as e:
+                log.warning("Descarto el recordatorio %s, no hay dónde enviarlo: %s", i, e)
+            except (discord.DiscordException, aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                log.warning("No pude enviar el recordatorio %s, reintento: %r", i, e)
+                continue
+            with self.con:
+                self.con.execute("DELETE FROM recordatorios WHERE id=?", (i,))
+
+    @avisar.before_loop
     @scores.before_loop
     async def esperar_conexion(self):
         await self.wait_until_ready()
@@ -701,12 +831,12 @@ class Ritmo(discord.Client):
 
     async def responder(self, texto, autor, canal=0):
         """Devuelve (respuesta, botones o imagen) y recuerda el intercambio en ese canal."""
-        respuesta, extra = await self.atender(texto, autor, list(self.charla[canal]))
+        respuesta, extra = await self.atender(texto, autor, list(self.charla[canal]), canal)
         self.charla[canal] += [{"role": "user", "content": f"{autor.display_name}: {texto[:1000]}"},
                                {"role": "assistant", "content": respuesta}]
         return respuesta, extra
 
-    async def atender(self, texto, autor, previos):
+    async def atender(self, texto, autor, previos, canal):
         ref = ahora()
         agenda = recortar(lineas(proximas(self.con, ref)), 5000)
         try:
@@ -724,6 +854,8 @@ class Ritmo(discord.Client):
                 return "Aquí está el calendario.", {"file": await self.imagen(filas, ref, dias)}
             if accion == "buscar":
                 return await buscar_web(texto, ref, autor.display_name, previos), {}
+            if accion == "recordar":
+                return recordar(self.con, autor.id, canal, datos["cuando"], datos["texto"], momento()), {}
             if accion in ("marcar", "desmarcar"):
                 if accion == "marcar":
                     marcas = validar_marcas(datos, ref, ultimos_arcades(self.con, autor.id))
@@ -946,6 +1078,160 @@ class Confirmar(ui.View):
         await inter.response.edit_message(content="Cancelado, no cambié nada.", view=None)
 
 
+class NuevaNota(ui.Modal, title="Agregar nota"):
+    nota = ui.TextInput(label="Nota", style=discord.TextStyle.paragraph, max_length=NOTA_MAX)
+
+    def __init__(self, vista):
+        super().__init__()
+        self.vista = vista
+
+    async def on_submit(self, inter):
+        agregar_nota(self.vista.con, self.vista.servidor, inter.user.id, inter.user.display_name, self.nota.value)
+        self.vista.pagina = 0
+        await self.vista.mostrar(inter)
+
+
+class Notas(ui.View):
+    """Lista pública de notas. En las personales solo su dueño usa los botones; en las del servidor, todos."""
+
+    def __init__(self, con, usuario, servidor, titulo):
+        super().__init__(timeout=600)
+        self.con, self.usuario, self.servidor, self.titulo = con, usuario, servidor, titulo
+        self.pagina, self.ultima = 0, None
+        self.armar()
+
+    def armar(self):
+        paginas = paginas_notas(self.con, self.servidor, self.usuario.id)
+        self.pagina = max(0, min(self.pagina, len(paginas) - 1))
+        notas = paginas[self.pagina]
+        self.anterior.disabled = self.pagina == 0
+        self.siguiente.disabled = self.pagina == len(paginas) - 1
+        numeros = [r.split("**")[1] for _, _, r in notas]
+        self.sel_borrar.options = [discord.SelectOption(label=f"{n} {' '.join(t.split())}"[:100], value=str(i))
+                                   for n, (i, t, _) in zip(numeros, notas)] or [discord.SelectOption(label="-")]
+        self.sel_borrar.max_values = len(self.sel_borrar.options)
+        self.sel_borrar.disabled = not notas
+        self.embed = discord.Embed(color=0xFF5C9E, title=self.titulo[:250],
+                                   description="\n".join(r for _, _, r in notas) or "Todavía no hay notas.")
+        self.embed.set_footer(text=f"Página {self.pagina + 1} de {len(paginas)}")
+
+    async def mostrar(self, inter):
+        self.armar()
+        await inter.response.edit_message(embed=self.embed, view=self)
+        self.ultima = inter
+
+    async def interaction_check(self, inter):
+        if self.servidor or inter.user.id == self.usuario.id:
+            return True
+        await inter.response.send_message("Estas notas son de otra persona. Usa `/notas` para ver las tuyas.", ephemeral=True)
+        return False
+
+    async def on_timeout(self):
+        if self.ultima:
+            try:
+                await self.ultima.edit_original_response(view=None)
+            except discord.HTTPException:
+                pass
+
+    @ui.button(emoji="◀️", row=0)
+    async def anterior(self, inter, _):
+        self.pagina -= 1
+        await self.mostrar(inter)
+
+    @ui.button(emoji="▶️", row=0)
+    async def siguiente(self, inter, _):
+        self.pagina += 1
+        await self.mostrar(inter)
+
+    @ui.button(label="Agregar", style=discord.ButtonStyle.primary, row=0)
+    async def agregar(self, inter, _):
+        await inter.response.send_modal(NuevaNota(self))
+
+    @ui.select(options=[discord.SelectOption(label="-")], placeholder="Elige qué borrar", row=1)
+    async def sel_borrar(self, inter, sel):
+        borradas = borrar_notas(self.con, self.servidor, inter.user.id, [int(v) for v in sel.values])
+        await self.mostrar(inter)
+        if borradas < len(sel.values):
+            await inter.followup.send("Solo puedes borrar las notas que agregaste tú.", ephemeral=True)
+
+
+class Recordatorios(ui.View):
+    """Lista privada de recordatorios pendientes."""
+
+    def __init__(self, con, usuario_id):
+        super().__init__(timeout=600)
+        self.con, self.usuario_id = con, usuario_id
+        self.armar()
+
+    def armar(self):
+        filas = pendientes(self.con, self.usuario_id)
+        cortos = [(i, c, " ".join(t.split())) for i, c, t in filas]
+        self.sel_borrar.options = [discord.SelectOption(
+            label=t[:100], value=str(i), description=f"{datetime.fromtimestamp(c, TZ):%d/%m/%Y %H:%M}")
+            for i, c, t in cortos] or [discord.SelectOption(label="-")]
+        self.sel_borrar.max_values = len(self.sel_borrar.options)
+        self.sel_borrar.disabled = not filas
+        self.embed = discord.Embed(color=0xFF5C9E, title="Tus recordatorios", description="\n".join(
+            f"<t:{c}:f>: {discord.utils.escape_markdown(t[:60])}{'…' if len(t) > 60 else ''}" for _, c, t in cortos)
+            or "No tienes recordatorios pendientes. Crea uno con `/recordar`.")
+
+    @ui.select(options=[discord.SelectOption(label="-")], placeholder="Elige qué borrar")
+    async def sel_borrar(self, inter, sel):
+        with self.con:
+            self.con.executemany("DELETE FROM recordatorios WHERE id=? AND usuario_id=?",
+                                 [(int(v), self.usuario_id) for v in sel.values])
+        self.armar()
+        await inter.response.edit_message(embed=self.embed, view=self)
+
+
+async def enviar_notas(inter, servidor, titulo, agregar):
+    con = inter.client.con
+    agregar_nota(con, servidor, inter.user.id, inter.user.display_name, agregar)
+    vista = Notas(con, inter.user, servidor, titulo)
+    await inter.response.send_message(embed=vista.embed, view=vista)
+    vista.ultima = inter
+
+
+@app_commands.command(description="Muestra tus notas, de la más nueva a la más vieja")
+@app_commands.describe(agregar="Texto de una nota nueva (opcional)")
+async def notas(inter: discord.Interaction, agregar: app_commands.Range[str, 1, NOTA_MAX] = None):
+    await enviar_notas(inter, 0, f"Notas de {inter.user.display_name}", agregar)
+
+
+@app_commands.command(name="notas-servidor", description="Muestra las notas del servidor: todos pueden agregar")
+@app_commands.describe(agregar="Texto de una nota nueva (opcional)")
+@app_commands.guild_only()
+async def notas_servidor(inter: discord.Interaction, agregar: app_commands.Range[str, 1, NOTA_MAX] = None):
+    await enviar_notas(inter, inter.guild_id, "Notas del servidor", agregar)
+
+
+def puede_escribir(inter):
+    p = inter.app_permissions
+    return inter.guild_id is None or p.view_channel and (
+        p.send_messages_in_threads if isinstance(inter.channel, discord.Thread) else p.send_messages)
+
+
+@app_commands.command(name="recordar", description="Te menciona en este canal cuando llegue la hora")
+@app_commands.describe(cuando="5 minutos, 10 horas, 10 días, 1 mes, o una fecha como 2026-12-25 17:00",
+                       texto="Qué quieres que te recuerde")
+async def recordar_cmd(inter: discord.Interaction, cuando: app_commands.Range[str, 1, 100],
+                       texto: app_commands.Range[str, 1, NOTA_MAX]):
+    if not puede_escribir(inter):
+        return await inter.response.send_message(
+            "Me faltan permisos en este canal: **Ver canal** y **Enviar mensajes**.", ephemeral=True)
+    try:
+        respuesta = recordar(inter.client.con, inter.user.id, inter.channel_id, cuando, texto, momento())
+    except Rechazo as e:
+        respuesta = str(e)
+    await inter.response.send_message(respuesta, ephemeral=True)
+
+
+@app_commands.command(description="Muestra tus recordatorios pendientes y permite borrarlos")
+async def recordatorios(inter: discord.Interaction):
+    vista = Recordatorios(inter.client.con, inter.user.id)
+    await inter.response.send_message(embed=vista.embed, view=vista, ephemeral=True)
+
+
 @app_commands.command(description="Publica en este canal tus récords nuevos de AquaDX (sin usuario: deja de publicarlos)")
 @app_commands.describe(usuario="Tu nombre de usuario en aquadx.net")
 @app_commands.guild_only()
@@ -956,10 +1242,7 @@ async def aquadx(inter: discord.Interaction, usuario: app_commands.Range[str, 1,
             habia = con.execute("DELETE FROM aqua WHERE usuario_id=?", (uid,)).rowcount
         return await inter.response.send_message(
             "Listo, ya no publico tus récords." if habia else "Escribe tu usuario de AquaDX en `usuario`.", ephemeral=True)
-    permisos = inter.app_permissions
-    en_hilo = isinstance(inter.channel, discord.Thread)
-    if not (permisos.view_channel and permisos.embed_links
-            and (permisos.send_messages_in_threads if en_hilo else permisos.send_messages)):
+    if not (puede_escribir(inter) and inter.app_permissions.embed_links):
         return await inter.response.send_message(
             "Me faltan permisos en este canal: **Ver canal**, **Enviar mensajes** e **Insertar enlaces**.", ephemeral=True)
     await inter.response.defer(ephemeral=True)
